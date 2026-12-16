@@ -1,0 +1,158 @@
+import type { Board, Stroke } from "./types.js";
+import type { View } from "./view.js";
+
+export const PAPER = "#fdfdfb";
+const GRID_DOT = "#d3d6dc";
+const GRID_SPACING = 32;
+
+/** Line width for a pen thickness at a given pressure. Pressure 0.5 gives the pen's own thickness. */
+export function widthAt(base: number, pressure: number): number {
+  return base * (0.35 + 1.3 * pressure);
+}
+
+/** The widest a stroke of this thickness can get, at full pressure. */
+export function maxWidth(base: number): number {
+  return widthAt(base, 1);
+}
+
+export interface Box {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+const boxes = new WeakMap<Stroke, Box>();
+
+/** Bounding box of a stroke, padded by its widest line. Strokes are never mutated, so it is cached. */
+export function bounds(stroke: Stroke): Box {
+  let box = boxes.get(stroke);
+  if (box) return box;
+  const p = stroke.points;
+  let x0 = Infinity;
+  let y0 = Infinity;
+  let x1 = -Infinity;
+  let y1 = -Infinity;
+  for (let i = 0; i < p.length; i += 3) {
+    if (p[i] < x0) x0 = p[i];
+    if (p[i] > x1) x1 = p[i];
+    if (p[i + 1] < y0) y0 = p[i + 1];
+    if (p[i + 1] > y1) y1 = p[i + 1];
+  }
+  const pad = maxWidth(stroke.width) / 2;
+  box = { x0: x0 - pad, y0: y0 - pad, x1: x1 + pad, y1: y1 + pad };
+  boxes.set(stroke, box);
+  return box;
+}
+
+/**
+ * Draw one stroke in canvas units. The line runs through the midpoints of
+ * consecutive points with each point as a curve control, which keeps
+ * handwriting smooth, and its width follows the pressure at each point.
+ */
+export function drawStroke(ctx: CanvasRenderingContext2D, stroke: Stroke): void {
+  const p = stroke.points;
+  const n = p.length / 3;
+  if (n === 0) return;
+
+  if (n === 1) {
+    ctx.fillStyle = stroke.color;
+    ctx.beginPath();
+    ctx.arc(p[0], p[1], widthAt(stroke.width, p[2]) / 2, 0, Math.PI * 2);
+    ctx.fill();
+    return;
+  }
+
+  ctx.strokeStyle = stroke.color;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  let penX = p[0];
+  let penY = p[1];
+  let pathWidth = widthAt(stroke.width, p[2]);
+  ctx.lineWidth = pathWidth;
+  ctx.beginPath();
+  ctx.moveTo(penX, penY);
+
+  for (let i = 1; i < n; i++) {
+    const x = p[i * 3];
+    const y = p[i * 3 + 1];
+    const w = widthAt(stroke.width, p[i * 3 + 2]);
+    if (Math.abs(w - pathWidth) > 0.02) {
+      // Canvas lines have one width each, so start a new one where the pressure changes.
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(penX, penY);
+      pathWidth = w;
+      ctx.lineWidth = w;
+    }
+    if (i === n - 1) {
+      ctx.lineTo(x, y);
+      penX = x;
+      penY = y;
+    } else {
+      const mx = (x + p[i * 3 + 3]) / 2;
+      const my = (y + p[i * 3 + 4]) / 2;
+      ctx.quadraticCurveTo(x, y, mx, my);
+      penX = mx;
+      penY = my;
+    }
+  }
+  ctx.stroke();
+}
+
+/** Point the context at the canvas through the view, for a display with `dpr` device pixels per pixel. */
+export function applyView(ctx: CanvasRenderingContext2D, view: View, dpr: number): void {
+  const s = view.zoom * dpr;
+  ctx.setTransform(s, 0, 0, s, -view.x * s, -view.y * s);
+}
+
+function drawGrid(ctx: CanvasRenderingContext2D, view: View, width: number, height: number, dpr: number): void {
+  // Keep dots at least 20 screen pixels apart however far out the view is zoomed.
+  let spacing = GRID_SPACING;
+  while (spacing * view.zoom < 20) spacing *= 2;
+
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = GRID_DOT;
+  const size = 1.5;
+  const startX = Math.floor(view.x / spacing) * spacing;
+  const startY = Math.floor(view.y / spacing) * spacing;
+  const endX = view.x + width / view.zoom;
+  const endY = view.y + height / view.zoom;
+  for (let cx = startX; cx <= endX; cx += spacing) {
+    const sx = (cx - view.x) * view.zoom;
+    for (let cy = startY; cy <= endY; cy += spacing) {
+      const sy = (cy - view.y) * view.zoom;
+      ctx.fillRect(sx - size / 2, sy - size / 2, size, size);
+    }
+  }
+}
+
+/** Redraw everything that is on screen. `width` and `height` are in CSS pixels. */
+export function renderBoard(
+  ctx: CanvasRenderingContext2D,
+  board: Board,
+  view: View,
+  width: number,
+  height: number,
+  dpr: number,
+): void {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = PAPER;
+  ctx.fillRect(0, 0, width * dpr, height * dpr);
+  drawGrid(ctx, view, width, height, dpr);
+
+  const left = view.x;
+  const top = view.y;
+  const right = view.x + width / view.zoom;
+  const bottom = view.y + height / view.zoom;
+
+  applyView(ctx, view, dpr);
+  for (const layer of board.layers) {
+    for (const object of layer.objects) {
+      const box = bounds(object);
+      if (box.x1 < left || box.x0 > right || box.y1 < top || box.y0 > bottom) continue;
+      drawStroke(ctx, object);
+    }
+  }
+}

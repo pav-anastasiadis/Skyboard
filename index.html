@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Whiteboard</title>
+<style>
+  :root {
+    --paper: #fdfdfb;
+    --panel: #ffffff;
+    --ink: #1b1f23;
+    --muted: #5f6b7a;
+    --line: #dfe2e7;
+    --hover: #f0f2f5;
+    --accent: #1f5fd6;
+    --accent-soft: #e4ecfb;
+    --shadow: 0 6px 24px rgba(27, 31, 35, 0.14), 0 1px 3px rgba(27, 31, 35, 0.1);
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    height: 100%;
+    margin: 0;
+    overflow: hidden;
+    background: var(--paper);
+    color: var(--ink);
+    font: 14px/1.4 "Segoe UI", system-ui, -apple-system, sans-serif;
+    overscroll-behavior: none;
+  }
+  [hidden] { display: none !important; }
+
+  canvas {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  /* The live canvas takes all pointer input. Pen and fingers are handled in code. */
+  #live { touch-action: none; cursor: crosshair; }
+
+  .toolbar {
+    position: fixed;
+    left: 50%;
+    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    max-width: calc(100vw - 16px);
+    padding: 6px;
+    overflow-x: auto;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    box-shadow: var(--shadow);
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  .divider { flex: none; width: 1px; height: 28px; margin: 0 4px; background: var(--line); }
+
+  .tool {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 0;
+    border-radius: 11px;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  .tool:hover { background: var(--hover); }
+  .tool:focus-visible, .swatch:focus-visible, .mode:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .tool:disabled { color: #b6bcc6; cursor: default; background: transparent; }
+  .tool.active { background: var(--accent-soft); box-shadow: inset 0 0 0 2px var(--accent); }
+  .tool.zoom { width: 56px; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--muted); }
+  .pen-dot { display: block; border-radius: 50%; box-shadow: 0 0 0 1px rgba(27, 31, 35, 0.15); }
+
+  .popover {
+    position: fixed;
+    width: 248px;
+    padding: 12px;
+    display: grid;
+    gap: 12px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    box-shadow: var(--shadow);
+  }
+  .popover-title { font-weight: 600; }
+  .popover-note { margin: 0; color: var(--muted); font-size: 13px; }
+  .swatches { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; }
+  .swatch {
+    aspect-ratio: 1;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    cursor: pointer;
+    box-shadow: 0 0 0 1px rgba(27, 31, 35, 0.15);
+  }
+  .swatch.active { box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--accent); }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--muted); }
+  .row input[type="range"] { flex: 1; min-width: 0; accent-color: var(--accent); }
+  .row input[type="color"] { width: 44px; height: 28px; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: none; }
+  .pen-preview { display: grid; place-items: center; height: 28px; }
+  .pen-preview-line { display: block; width: 100%; border-radius: 99px; }
+
+  .modes { display: grid; gap: 6px; }
+  .mode {
+    display: grid;
+    gap: 2px;
+    padding: 9px 11px;
+    text-align: left;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    cursor: pointer;
+  }
+  .mode span { color: var(--muted); font-size: 13px; }
+  .mode:hover { background: var(--hover); }
+  .mode.active { border-color: var(--accent); background: var(--accent-soft); }
+
+  #toast {
+    position: fixed;
+    left: 50%;
+    top: calc(16px + env(safe-area-inset-top, 0px));
+    transform: translateX(-50%);
+    max-width: calc(100vw - 32px);
+    padding: 8px 14px;
+    border-radius: 99px;
+    background: var(--ink);
+    color: #fff;
+    box-shadow: var(--shadow);
+    pointer-events: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="board"></canvas>
+<canvas id="live" aria-label="Whiteboard canvas. Draw with a pen or mouse, pan and zoom with your fingers."></canvas>
+<div id="ui"></div>
+<div id="toast" role="status" hidden></div>
+<noscript>This app needs JavaScript.</noscript>
+<script type="module" src="dist/main.js"></script>
+</body>
+</html>
