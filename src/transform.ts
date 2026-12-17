@@ -1,14 +1,17 @@
 // Moving and resizing objects, and deciding what a lasso has caught.
 // Pure functions: objects are never changed in place, a new one is returned.
 
-import type { BoardObject } from "./types.js";
+import type { BoardObject, Stroke } from "./types.js";
 
 function round(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
 export function translateObject(object: BoardObject, dx: number, dy: number): BoardObject {
-  if (object.type === "image") return { ...object, x: object.x + dx, y: object.y + dy };
+  if (object.type !== "stroke") {
+    // A sticky note's ink is measured from the note's corner, so it comes along by itself.
+    return { ...object, x: object.x + dx, y: object.y + dy };
+  }
   const points = object.points.slice();
   for (let i = 0; i < points.length; i += 3) {
     points[i] = round(points[i] + dx);
@@ -17,23 +20,37 @@ export function translateObject(object: BoardObject, dx: number, dy: number): Bo
   return { ...object, points };
 }
 
-/** Scale an object by `factor` about the fixed point (ax, ay). A stroke's thickness scales with it. */
-export function scaleObject(object: BoardObject, ax: number, ay: number, factor: number): BoardObject {
-  if (object.type === "image") {
-    return {
-      ...object,
-      x: ax + (object.x - ax) * factor,
-      y: ay + (object.y - ay) * factor,
-      width: object.width * factor,
-      height: object.height * factor,
-    };
-  }
-  const points = object.points.slice();
+function scaleStroke(stroke: Stroke, ax: number, ay: number, factor: number): Stroke {
+  const points = stroke.points.slice();
   for (let i = 0; i < points.length; i += 3) {
     points[i] = round(ax + (points[i] - ax) * factor);
     points[i + 1] = round(ay + (points[i + 1] - ay) * factor);
   }
-  return { ...object, width: object.width * factor, points };
+  return { ...stroke, width: stroke.width * factor, points };
+}
+
+/** Scale an object by `factor` about the fixed point (ax, ay). Line thickness and text size scale with it. */
+export function scaleObject(object: BoardObject, ax: number, ay: number, factor: number): BoardObject {
+  if (object.type === "stroke") return scaleStroke(object, ax, ay, factor);
+  const x = ax + (object.x - ax) * factor;
+  const y = ay + (object.y - ay) * factor;
+  const width = object.width * factor;
+  switch (object.type) {
+    case "image":
+      return { ...object, x, y, width, height: object.height * factor };
+    case "text":
+      return { ...object, x, y, width, size: object.size * factor };
+    case "note":
+      return {
+        ...object,
+        x,
+        y,
+        width,
+        height: object.height * factor,
+        // The ink is measured from the note's corner, so it scales about that corner.
+        objects: object.objects.map((stroke) => scaleStroke(stroke, 0, 0, factor)),
+      };
+  }
 }
 
 /** `polygon` is flat: x, y, x, y, ... and is treated as closed. */
@@ -55,13 +72,19 @@ export const LASSO_SHARE = 0.6;
 
 /**
  * True when the lasso has caught the object. A stroke is caught when most of
- * it is inside the loop, so a loop drawn a little carelessly still works. A
- * picture is caught when its centre is inside.
+ * it is inside the loop, so a loop drawn a little carelessly still works.
+ * Anything else is caught when the centre of its box is inside. `box` is the
+ * object's bounding box; the caller knows it because a text box has to be
+ * measured.
  */
-export function lassoCatches(object: BoardObject, polygon: number[]): boolean {
+export function lassoCatches(
+  object: BoardObject,
+  polygon: number[],
+  box: { x0: number; y0: number; x1: number; y1: number },
+): boolean {
   if (polygon.length < 6) return false;
-  if (object.type === "image") {
-    return pointInPolygon(object.x + object.width / 2, object.y + object.height / 2, polygon);
+  if (object.type !== "stroke") {
+    return pointInPolygon((box.x0 + box.x1) / 2, (box.y0 + box.y1) / 2, polygon);
   }
   const points = object.points;
   const total = points.length / 3;

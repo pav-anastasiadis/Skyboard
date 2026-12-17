@@ -1,5 +1,16 @@
 import { eraseCircle, hitsStroke } from "./erase.js";
-import { applyView, bounds, boundsOfAll, drawStroke, maxWidth, renderBoard, widthAt } from "./render.js";
+import {
+  applyView,
+  bounds,
+  boundsOfAll,
+  drawOrder,
+  drawStroke,
+  layoutText,
+  maxWidth,
+  measureLine,
+  renderBoard,
+  widthAt,
+} from "./render.js";
 import type { Box } from "./render.js";
 import {
   forgetCurrentFile,
@@ -14,10 +25,22 @@ import {
   savePictures,
 } from "./store.js";
 import type { Pictures } from "./store.js";
+import { splitByRect } from "./split.js";
 import { Toolbar } from "./toolbar.js";
 import { lassoCatches, scaleObject, translateObject } from "./transform.js";
 import { newBoard, newId, newLayer } from "./types.js";
-import type { Board, BoardObject, EraserMode, ImageObject, Layer, PenSlot, Stroke, Tool } from "./types.js";
+import type {
+  Board,
+  BoardObject,
+  EraserMode,
+  ImageObject,
+  Layer,
+  NoteObject,
+  PenSlot,
+  Stroke,
+  TextObject,
+  Tool,
+} from "./types.js";
 import { View } from "./view.js";
 
 // ---- State -----------------------------------------------------------------
@@ -35,6 +58,14 @@ const HISTORY_LIMIT = 200;
 const SELECTION_PAD = 8;
 const HANDLE_REACH = 16;
 const SELECT_BLUE = "#1f5fd6";
+const NOTE_COLORS = ["#fff3a6", "#ffd3e0", "#cfe6ff", "#d3f2c9"];
+/** A new sticky note's side in screen pixels. */
+const NOTE_SIZE = 220;
+const TEXT_COLOR = "#1b1f23";
+/** Pasted text: its size and widest line in screen pixels, and the most characters kept. */
+const TEXT_SIZE = 18;
+const TEXT_MAX_WIDTH = 480;
+const TEXT_MAX_LENGTH = 20000;
 
 const saved = loadPenSettings();
 let pens: PenSlot[] = saved?.pens ?? DEFAULT_PENS.map((pen) => ({ ...pen }));
@@ -50,6 +81,8 @@ const view = new View();
 
 /** Ids of the objects the lasso has picked up. They are always on the active layer. */
 let selection = new Set<string>();
+/** New sticky notes take the colour that was picked last. */
+let noteColor = NOTE_COLORS[0];
 
 interface Picture {
   blob: Blob;
@@ -99,6 +132,18 @@ const boardCtx = boardCanvas.getContext("2d", { alpha: false }) as CanvasRenderi
 const liveCtx = liveCanvas.getContext("2d", { desynchronized: true }) as CanvasRenderingContext2D;
 const toast = document.getElementById("toast") as HTMLElement;
 const selectionActions = document.getElementById("selection-actions") as HTMLElement;
+const noteColors = document.getElementById("note-colors") as HTMLElement;
+const noteColorButtons: HTMLButtonElement[] = NOTE_COLORS.map((color, index) => {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "swatch";
+  button.dataset.color = color;
+  button.style.background = color;
+  button.setAttribute("aria-label", "Note colour " + (index + 1));
+  button.addEventListener("click", () => setNoteColor(color));
+  noteColors.append(button);
+  return button;
+});
 
 let width = 0;
 let height = 0;
@@ -223,11 +268,16 @@ function corners(box: Box): [number, number][] {
   ];
 }
 
-/** Keep the Delete button just above the selection, out of the way while it is being dragged. */
+/** Keep the selection's buttons just above it, out of the way while it is being dragged. */
 function placeSelectionActions(frame: Box | null): void {
   const show = frame !== null && gesture === null;
   selectionActions.hidden = !show;
   if (!show || !frame) return;
+  // Colour choices appear when one sticky note is selected.
+  const note = selectedNote();
+  noteColors.hidden = note === null;
+  for (const button of noteColorButtons) button.classList.toggle("active", button.dataset.color === note?.color);
+
   const boxWidth = selectionActions.offsetWidth;
   const boxHeight = selectionActions.offsetHeight;
   const left = Math.max(8, Math.min(width - boxWidth - 8, frame.x1 - boxWidth));
@@ -258,6 +308,7 @@ const toolbar = new Toolbar(document.getElementById("ui") as HTMLElement, {
   selectLasso() {
     setTool("lasso");
   },
+  addNote,
   selectLayer(id) {
     activeId = id;
     selection = new Set();
@@ -563,8 +614,66 @@ async function addPicture(blob: Blob): Promise<void> {
   redraw();
 }
 
+/** Add something new to the active layer in the middle of the screen, selected, ready to be moved or resized. */
+function addSelected(make: (centreX: number, centreY: number) => BoardObject): void {
+  const [centreX, centreY] = view.toCanvas(width / 2, height / 2);
+  const object = make(centreX, centreY);
+  const before = snapshot();
+  setActiveObjects([...activeLayer().objects, object]);
+  tool = "lasso";
+  selection = new Set([object.id]);
+  eraserRing = null;
+  record(before);
+  redraw();
+}
+
+function addNote(): void {
+  if (!canChangeLayer()) return;
+  const size = NOTE_SIZE / view.zoom;
+  addSelected((centreX, centreY) => ({
+    type: "note",
+    id: newId(),
+    x: centreX - size / 2,
+    y: centreY - size / 2,
+    width: size,
+    height: size,
+    color: noteColor,
+    objects: [],
+  }));
+}
+
+/** Put pasted text on the board as a text box. Long lines wrap. */
+function addText(pasted: string): void {
+  const value = pasted.replace(/\r\n?/g, "\n").replace(/\t/g, "    ").trim().slice(0, TEXT_MAX_LENGTH);
+  if (value === "" || !canChangeLayer()) return;
+  const size = TEXT_SIZE / view.zoom;
+  addSelected((centreX, centreY) => {
+    // Start as wide as allowed, then shrink the box to the longest line.
+    const text: TextObject = {
+      type: "text",
+      id: newId(),
+      x: 0,
+      y: 0,
+      width: Math.min(TEXT_MAX_WIDTH, width - 48) / view.zoom,
+      size,
+      color: TEXT_COLOR,
+      text: value,
+    };
+    const lines = layoutText(text).lines;
+    const widest = Math.max(...lines.map((line) => measureLine(line, size)));
+    const fitted: TextObject = { ...text, width: Math.min(text.width, widest + size * 0.2) };
+    const box = bounds(fitted);
+    return { ...fitted, x: centreX - (box.x1 - box.x0) / 2, y: centreY - (box.y1 - box.y0) / 2 };
+  });
+}
+
 window.addEventListener("paste", (event) => {
-  for (const item of event.clipboardData?.items ?? []) {
+  const target = event.target as HTMLElement | null;
+  if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
+  const data = event.clipboardData;
+  if (!data) return;
+  // A picture wins over text: copying from some apps puts both on the clipboard.
+  for (const item of data.items) {
     if (!item.type.startsWith("image/")) continue;
     const file = item.getAsFile();
     if (!file) continue;
@@ -572,14 +681,21 @@ window.addEventListener("paste", (event) => {
     void addPicture(file);
     return;
   }
+  const text = data.getData("text/plain");
+  if (text.trim() !== "") {
+    event.preventDefault();
+    addText(text);
+  }
 });
 
 // ---- Erasing ---------------------------------------------------------------
 
-/** Erase at one canvas point. Returns true when something was removed. Pictures are left alone. */
-function eraseAt(cx: number, cy: number, radius: number, mode: EraserMode): boolean {
-  const objects = activeLayer().objects;
-  let result: BoardObject[] | null = null;
+/**
+ * Erase strokes from a list at one point. Returns the new list, or null when
+ * nothing was touched. Anything that is not a stroke is left alone.
+ */
+function eraseFrom<T extends BoardObject>(objects: T[], cx: number, cy: number, radius: number, mode: EraserMode): T[] | null {
+  let result: T[] | null = null;
 
   for (let i = 0; i < objects.length; i++) {
     const object = objects[i];
@@ -615,7 +731,34 @@ function eraseAt(cx: number, cy: number, radius: number, mode: EraserMode): bool
     result ??= objects.slice(0, i);
     for (const points of pieces) result.push({ ...object, id: newId(), points });
   }
+  return result;
+}
 
+/** The front-most sticky note on the active layer under a canvas point. */
+function noteAt(cx: number, cy: number): NoteObject | null {
+  const objects = activeLayer().objects;
+  for (let i = objects.length - 1; i >= 0; i--) {
+    const object = objects[i];
+    if (object.type !== "note") continue;
+    if (cx >= object.x && cx <= object.x + object.width && cy >= object.y && cy <= object.y + object.height) return object;
+  }
+  return null;
+}
+
+/**
+ * Erase at one canvas point. Returns true when something was removed. Over a
+ * sticky note the eraser works on the note's ink; the layer under it is covered.
+ */
+function eraseAt(cx: number, cy: number, radius: number, mode: EraserMode): boolean {
+  const objects = activeLayer().objects;
+  const note = noteAt(cx, cy);
+  if (note) {
+    const ink = eraseFrom(note.objects, cx - note.x, cy - note.y, radius, mode);
+    if (!ink) return false;
+    setActiveObjects(objects.map((object) => (object === note ? { ...note, objects: ink } : object)));
+    return true;
+  }
+  const result = eraseFrom(objects, cx, cy, radius, mode);
   if (!result) return false;
   setActiveObjects(result);
   return true;
@@ -639,16 +782,72 @@ function eraseAlong(fromX: number, fromY: number, toX: number, toY: number, mode
 
 /** The front-most object on the active layer under a canvas point, for a tap with the lasso. */
 function objectAt(cx: number, cy: number): BoardObject | null {
-  const objects = activeLayer().objects;
+  const objects = drawOrder(activeLayer().objects);
   const slack = 6 / view.zoom;
   for (let i = objects.length - 1; i >= 0; i--) {
     const object = objects[i];
     const box = bounds(object);
     if (cx < box.x0 - slack || cx > box.x1 + slack || cy < box.y0 - slack || cy > box.y1 + slack) continue;
-    if (object.type === "image") return object;
+    if (object.type !== "stroke") return object;
     if (hitsStroke(object.points, cx, cy, slack + maxWidth(object.width) / 2)) return object;
   }
   return null;
+}
+
+/**
+ * Add a finished stroke to the active layer. Where it runs over a sticky note
+ * it is cut at the note's edge and that part is given to the note, so it
+ * moves with the note. The front-most note under the line gets it.
+ */
+function placeStroke(stroke: Stroke): BoardObject[] {
+  const objects = activeLayer().objects;
+  const notes = objects.filter((object): object is NoteObject => object.type === "note").reverse();
+  if (notes.length === 0) return [...objects, stroke];
+
+  let loose: number[][] = [stroke.points];
+  const onNotes = new Map<NoteObject, Stroke[]>();
+  for (const note of notes) {
+    const remaining: number[][] = [];
+    for (const points of loose) {
+      const cut = splitByRect(points, note.x, note.y, note.x + note.width, note.y + note.height);
+      remaining.push(...cut.outside);
+      for (const piece of cut.inside) {
+        for (let i = 0; i < piece.length; i += 3) {
+          piece[i] = round(piece[i] - note.x);
+          piece[i + 1] = round(piece[i + 1] - note.y);
+        }
+        const ink = onNotes.get(note) ?? [];
+        ink.push({ ...stroke, id: newId(), points: piece });
+        onNotes.set(note, ink);
+      }
+    }
+    loose = remaining;
+  }
+  if (onNotes.size === 0) return [...objects, stroke];
+
+  const result: BoardObject[] = objects.map((object) => {
+    const ink = object.type === "note" ? onNotes.get(object) : undefined;
+    return ink && object.type === "note" ? { ...object, objects: [...object.objects, ...ink] } : object;
+  });
+  for (const points of loose) result.push({ ...stroke, id: newId(), points });
+  return result;
+}
+
+/** The sticky note that is selected on its own, if there is one. */
+function selectedNote(): NoteObject | null {
+  if (selection.size !== 1) return null;
+  const object = activeLayer().objects.find((item) => selection.has(item.id));
+  return object?.type === "note" ? object : null;
+}
+
+function setNoteColor(color: string): void {
+  noteColor = color;
+  const note = selectedNote();
+  if (!note || note.color === color || !canChangeLayer()) return;
+  const before = snapshot();
+  setActiveObjects(activeLayer().objects.map((object) => (object === note ? { ...note, color } : object)));
+  record(before);
+  redraw();
 }
 
 function deleteSelection(): void {
@@ -932,15 +1131,16 @@ function onPointerUp(event: PointerEvent): void {
   switch (finished.kind) {
     case "draw": {
       const before = snapshot();
-      setActiveObjects([...activeLayer().objects, finished.stroke]);
+      const hadNotes = activeLayer().objects.some((object) => object.type === "note");
+      setActiveObjects(placeStroke(finished.stroke));
       const front = board.layers.filter((layer) => layer.visible).pop();
-      if (front?.id === activeLayer().id) {
+      if (front?.id === activeLayer().id && !hadNotes) {
         // Ink the finished stroke onto the board and clear the live copy in one step.
         applyView(boardCtx, view, dpr);
         drawStroke(boardCtx, finished.stroke);
         redrawLive();
       } else {
-        // The stroke belongs under another layer, so the layers are drawn again in order.
+        // The stroke belongs under another layer or a sticky note, so everything is drawn again in order.
         redraw();
       }
       record(before);
@@ -957,7 +1157,7 @@ function onPointerUp(event: PointerEvent): void {
     case "lasso": {
       const objects = activeLayer().objects;
       if (finished.far) {
-        selection = new Set(objects.filter((object) => lassoCatches(object, finished.path)).map((object) => object.id));
+        selection = new Set(objects.filter((object) => lassoCatches(object, finished.path, bounds(object))).map((object) => object.id));
       } else {
         // A tap picks up the one thing under it.
         const hit = objectAt(finished.path[0], finished.path[1]);
@@ -1034,6 +1234,9 @@ window.addEventListener("keydown", (event) => {
   } else if (key === "l") {
     toolbar.closePopovers();
     setTool("lasso");
+  } else if (key === "n") {
+    toolbar.closePopovers();
+    addNote();
   } else if (key === "delete" || key === "backspace") {
     if (selection.size > 0) {
       deleteSelection();

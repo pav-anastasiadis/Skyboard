@@ -29,6 +29,7 @@ export interface ToolbarActions {
   selectEraser(): void;
   setEraserMode(mode: EraserMode): void;
   selectLasso(): void;
+  addNote(): void;
   selectLayer(id: string): void;
   addLayer(): void;
   renameLayer(id: string, name: string): void;
@@ -58,6 +59,7 @@ const icon = (paths: string, size = 22): string =>
 const PATHS = {
   eraser: '<path d="M8.5 19.5 3.8 14.8a1.6 1.6 0 0 1 0-2.3l8.7-8.7a1.6 1.6 0 0 1 2.3 0l5.4 5.4a1.6 1.6 0 0 1 0 2.3l-8 8z"/><path d="m8.6 8.9 6.5 6.5"/><path d="M8.5 19.5H20"/>',
   lasso: '<ellipse cx="12" cy="9.5" rx="8.5" ry="5.5" stroke-dasharray="2.6 2.6"/><path d="M6.5 14c-1.6 0-2.5.9-2.5 2s.9 2 2 2 2-.9 2-2c0 2.2-1 3.6-3 4.5"/>',
+  note: '<path d="M5 4h14a1 1 0 0 1 1 1v9l-6 6H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/><path d="M20 14h-5a1 1 0 0 0-1 1v5"/>',
   layers: '<path d="m12 3 9 5-9 5-9-5z"/><path d="m3 12.5 9 5 9-5"/><path d="m3 17 9 5 9-5"/>',
   undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
   redo: '<path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/>',
@@ -136,7 +138,11 @@ export class Toolbar {
       this.closePopovers();
       actions.selectLasso();
     });
-    this.bar.append(this.eraserButton, this.lassoButton);
+    const noteButton = iconButton("tool", icon(PATHS.note), "Add a sticky note", () => {
+      this.closePopovers();
+      actions.addNote();
+    });
+    this.bar.append(this.eraserButton, this.lassoButton, noteButton);
 
     this.bar.append(make("span", "divider"));
     this.layerButton = make("button", "tool layer-button");

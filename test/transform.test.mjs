@@ -47,14 +47,42 @@ test("resizing a picture keeps the fixed corner in place", () => {
   assert.equal(scaled.y + scaled.height, 50);
 });
 
+const boxOf = (object) => ({ x0: object.x, y0: object.y, x1: object.x + object.width, y1: object.y + (object.height ?? 0) });
+const anyBox = { x0: 0, y0: 0, x1: 0, y1: 0 };
+
 test("the lasso picks up a stroke that is mostly inside", () => {
   const mostlyIn = stroke([10, 50, 0.5, 30, 50, 0.5, 60, 50, 0.5, 90, 50, 0.5, 120, 50, 0.5]);
   const mostlyOut = stroke([90, 50, 0.5, 120, 50, 0.5, 150, 50, 0.5, 180, 50, 0.5]);
-  assert.equal(lassoCatches(mostlyIn, square), true);
-  assert.equal(lassoCatches(mostlyOut, square), false);
+  assert.equal(lassoCatches(mostlyIn, square, anyBox), true);
+  assert.equal(lassoCatches(mostlyOut, square, anyBox), false);
 });
 
 test("the lasso picks up a picture by its centre", () => {
-  assert.equal(lassoCatches(image, square), true);
-  assert.equal(lassoCatches({ ...image, x: 90 }, square), false);
+  const far = { ...image, x: 90 };
+  assert.equal(lassoCatches(image, square, boxOf(image)), true);
+  assert.equal(lassoCatches(far, square, boxOf(far)), false);
+});
+
+const note = {
+  type: "note", id: "n", x: 100, y: 100, width: 200, height: 200, color: "#fff3a6",
+  objects: [stroke([10, 10, 0.5, 50, 60, 0.5])],
+};
+
+test("moving a sticky note leaves its ink where it is on the note", () => {
+  const moved = translateObject(note, 30, -40);
+  assert.deepEqual([moved.x, moved.y], [130, 60]);
+  assert.deepEqual(moved.objects[0].points, [10, 10, 0.5, 50, 60, 0.5]);
+});
+
+test("resizing a sticky note resizes its ink with it", () => {
+  const scaled = scaleObject(note, 100, 100, 0.5);
+  assert.deepEqual([scaled.x, scaled.y, scaled.width, scaled.height], [100, 100, 100, 100]);
+  assert.deepEqual(scaled.objects[0].points, [5, 5, 0.5, 25, 30, 0.5]);
+  assert.equal(scaled.objects[0].width, 2);
+});
+
+test("resizing a text box scales its wrap width and font size together", () => {
+  const text = { type: "text", id: "t", x: 10, y: 10, width: 200, size: 18, color: "#000", text: "hello" };
+  const scaled = scaleObject(text, 10, 10, 2);
+  assert.deepEqual([scaled.x, scaled.y, scaled.width, scaled.size], [10, 10, 400, 36]);
 });

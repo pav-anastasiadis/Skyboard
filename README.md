@@ -12,11 +12,12 @@ This is the web version, built to try the features out. A native Rust version fo
 - **Two erasers.** The back of the pen rubs out part of a line, which splits it into shorter strokes. The eraser in the menu does the same, or removes a whole stroke with one touch. Tap the eraser again to switch.
 - **Named layers.** The layer button in the bottom menu shows the layer you are writing on. Tap it and the list floats up: switch, add, rename, reorder, hide, lock and delete. Lock a picture's layer and you can write over it without moving it.
 - **Lasso.** Circle things on the current layer to pick them up, or tap one. Drag to move, drag a corner to resize, and Delete removes them. It never touches other layers.
-- **Pictures.** Paste a picture with Ctrl+V. It lands in the middle of the screen, selected, ready to move or resize.
+- **Pictures and text.** Paste either with Ctrl+V. It lands in the middle of the screen, selected, ready to move or resize. Long text wraps.
+- **Sticky notes.** The note button drops a note on the current layer. A note is always on top of everything else on its layer, and what you write on it belongs to it. Draw one line from the board onto a note and the line is cut at the note's edge: move the note and the part on it comes along.
 - **Undo and redo**, for layers as well as ink.
 - **Boards are saved as objects, not pixels.** Your work is kept in the browser as you go, and Save writes a `.board` file you can open again.
 
-Still to come: text boxes, the rulers and the protractor.
+Still to come: typing and editing text, the rulers and the protractor.
 
 ## Run it
 
@@ -47,7 +48,8 @@ While working on the code, run `npm run watch` in a second terminal to rebuild o
 | `1` to `4` | Pick a pen |
 | `E` | Eraser |
 | `L` | Lasso |
-| `Ctrl+V` | Paste a picture |
+| `N` | Add a sticky note |
+| `Ctrl+V` | Paste a picture or text |
 | `Delete` | Delete what the lasso has picked up |
 | `Esc` | Let go of the selection |
 | `Ctrl+Z`, `Ctrl+Y` | Undo, redo |
@@ -70,7 +72,7 @@ untitled.board
 ```json
 {
   "format": "whiteboard-board",
-  "version": 2,
+  "version": 3,
   "layers": [
     {
       "id": "layer-id",
@@ -87,7 +89,14 @@ untitled.board
       "visible": true,
       "locked": false,
       "objects": [
-        { "type": "stroke", "id": "stroke-id", "color": "#1f5fd6", "width": 3, "points": [120.5, 80, 0.42, 121.75, 81.5, 0.47] }
+        { "type": "stroke", "id": "stroke-id", "color": "#1f5fd6", "width": 3, "points": [120.5, 80, 0.42, 121.75, 81.5, 0.47] },
+        { "type": "text", "id": "text-id", "x": 400, "y": 90, "width": 300, "size": 18, "color": "#1b1f23", "text": "Pasted text" },
+        {
+          "type": "note", "id": "note-id", "x": 500, "y": 300, "width": 220, "height": 220, "color": "#fff3a6",
+          "objects": [
+            { "type": "stroke", "id": "stroke-id-2", "color": "#d62839", "width": 3, "points": [30, 30, 0.5, 90, 70, 0.5] }
+          ]
+        }
       ]
     }
   ]
@@ -98,8 +107,10 @@ untitled.board
 - All positions and sizes are in canvas units. One unit is one screen pixel at 100% zoom.
 - A stroke's `points` is a flat list of `x, y, pressure` for each point. Pressure runs from 0 to 1. Its `width` is the pen thickness at normal pressure (0.5).
 - An image's `src` is the path of its picture file inside the bundle.
+- A text box wraps to its `width`. Its height follows from the text, and `size` is the font size.
+- A sticky note holds its own strokes in `objects`. Their points are measured from the note's top-left corner, which is why they move with it. Notes are drawn after everything else on their layer.
 
-Version 1 boards were a plain `.board.json` file with strokes only. They still open.
+Older boards still open: version 1 was a plain `.board.json` file with strokes only, and version 2 had no text or sticky notes.
 
 ## Code
 
@@ -111,9 +122,10 @@ src/toolbar.ts      the bottom menu and its pop-ups
 src/render.ts       drawing strokes, pictures and the canvas
 src/erase.ts        eraser geometry
 src/transform.ts    moving and resizing, and what a lasso catches
+src/split.ts        cutting a stroke at the edge of a sticky note
 src/store.ts        pen settings, autosave and board files
 src/zip.ts          reading and writing the bundle
 src/view.ts         pan and zoom
 src/types.ts        the board file format
-test/               tests for the eraser, the lasso and the bundle
+test/               tests for the eraser, the lasso, sticky notes and the bundle
 ```

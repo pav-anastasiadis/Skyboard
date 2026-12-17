@@ -23,8 +23,38 @@ export interface ImageObject {
   src: string;
 }
 
-/** Text boxes join this union in a later slice. */
-export type BoardObject = Stroke | ImageObject;
+/** A box of pasted text. It wraps to `width`; its height follows from the text. */
+export interface TextObject {
+  type: "text";
+  id: string;
+  /** Top-left corner and wrap width in canvas units. */
+  x: number;
+  y: number;
+  width: number;
+  /** Font size in canvas units. */
+  size: number;
+  color: string;
+  text: string;
+}
+
+/**
+ * A sticky note. It acts as a small layer of its own: it is always drawn on
+ * top of the other things on its layer, and the ink on it belongs to it.
+ */
+export interface NoteObject {
+  type: "note";
+  id: string;
+  /** Top-left corner and size in canvas units. */
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  color: string;
+  /** Ink on the note. Its points are measured from the note's top-left corner, so it moves with the note. */
+  objects: Stroke[];
+}
+
+export type BoardObject = Stroke | ImageObject | TextObject | NoteObject;
 
 export interface Layer {
   id: string;
@@ -39,7 +69,7 @@ export interface Layer {
 
 export interface Board {
   format: "whiteboard-board";
-  version: 2;
+  version: 3;
   /** Bottom layer first. */
   layers: Layer[];
 }
@@ -55,7 +85,7 @@ export type Tool = "pen" | "eraser" | "lasso";
 export type EraserMode = "partial" | "stroke";
 
 export const BOARD_FORMAT = "whiteboard-board";
-export const BOARD_VERSION = 2;
+export const BOARD_VERSION = 3;
 
 let idCounter = 0;
 export function newId(): string {

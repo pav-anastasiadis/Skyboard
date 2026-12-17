@@ -97,6 +97,29 @@ function checkObject(object: BoardObject): void {
       isNumber(object.height) &&
       typeof object.src === "string";
     if (!ok) throw new Error("The board has a damaged picture.");
+  } else if (object.type === "text") {
+    const ok =
+      isNumber(object.x) &&
+      isNumber(object.y) &&
+      isNumber(object.width) &&
+      isNumber(object.size) &&
+      object.size > 0 &&
+      typeof object.color === "string" &&
+      typeof object.text === "string";
+    if (!ok) throw new Error("The board has a damaged text box.");
+  } else if (object.type === "note") {
+    const ok =
+      isNumber(object.x) &&
+      isNumber(object.y) &&
+      isNumber(object.width) &&
+      isNumber(object.height) &&
+      typeof object.color === "string" &&
+      Array.isArray(object.objects);
+    if (!ok) throw new Error("The board has a damaged sticky note.");
+    for (const child of object.objects) {
+      if (!child || child.type !== "stroke") throw new Error("The board has a damaged sticky note.");
+      checkObject(child);
+    }
   } else {
     throw new Error("This board has something on it that this version of the app cannot show.");
   }
@@ -122,7 +145,7 @@ export function normalizeBoard(data: unknown): Board {
     layers.push({
       id: layer.id,
       name: layer.name,
-      // Version 1 boards had no hide or lock.
+      // Version 1 boards had no hide or lock. Versions 2 and 3 only added kinds of object.
       visible: layer.visible !== false,
       locked: layer.locked === true,
       objects: layer.objects,

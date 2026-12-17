@@ -1,4 +1,4 @@
-import type { Board, BoardObject, ImageObject, Stroke } from "./types.js";
+import type { Board, BoardObject, ImageObject, NoteObject, Stroke, TextObject } from "./types.js";
 import type { View } from "./view.js";
 
 export const PAPER = "#fdfdfb";
@@ -25,14 +25,69 @@ export interface Box {
   y1: number;
 }
 
+export const TEXT_FONT = '"Segoe UI", system-ui, -apple-system, sans-serif';
+const LINE_HEIGHT = 1.35;
+
+interface TextLayout {
+  lines: string[];
+  height: number;
+}
+
+const layouts = new WeakMap<TextObject, TextLayout>();
+let measurer: CanvasRenderingContext2D | null = null;
+
+/** Break a text box into lines that fit its width. Words longer than a line are broken too. */
+export function layoutText(text: TextObject): TextLayout {
+  let layout = layouts.get(text);
+  if (layout) return layout;
+  measurer ??= document.createElement("canvas").getContext("2d") as CanvasRenderingContext2D;
+  // Measure at a fixed size and scale, so wrapping is the same at any text size.
+  const base = 100;
+  measurer.font = `${base}px ${TEXT_FONT}`;
+  const limit = (text.width / text.size) * base;
+  const fits = (value: string): boolean => (measurer as CanvasRenderingContext2D).measureText(value).width <= limit;
+
+  const lines: string[] = [];
+  for (const paragraph of text.text.split("\n")) {
+    let line = "";
+    for (const word of paragraph.split(/(\s+)/)) {
+      if (fits(line + word)) {
+        line += word;
+        continue;
+      }
+      if (line.trim() !== "") lines.push(line.trimEnd());
+      line = word.trim() === "" ? "" : word;
+      while (line !== "" && !fits(line)) {
+        let count = line.length - 1;
+        while (count > 1 && !fits(line.slice(0, count))) count -= 1;
+        lines.push(line.slice(0, count));
+        line = line.slice(count);
+      }
+    }
+    lines.push(line.trimEnd());
+  }
+  layout = { lines, height: lines.length * text.size * LINE_HEIGHT };
+  layouts.set(text, layout);
+  return layout;
+}
+
+/** The width of one line of text at a font size, in the same units as the size. */
+export function measureLine(line: string, size: number): number {
+  measurer ??= document.createElement("canvas").getContext("2d") as CanvasRenderingContext2D;
+  measurer.font = `100px ${TEXT_FONT}`;
+  return (measurer.measureText(line).width / 100) * size;
+}
+
 const boxes = new WeakMap<BoardObject, Box>();
 
 /** Bounding box of an object. A stroke's box is padded by its widest line. Objects are never mutated, so it is cached. */
 export function bounds(object: BoardObject): Box {
   let box = boxes.get(object);
   if (box) return box;
-  if (object.type === "image") {
+  if (object.type === "image" || object.type === "note") {
     box = { x0: object.x, y0: object.y, x1: object.x + object.width, y1: object.y + object.height };
+  } else if (object.type === "text") {
+    box = { x0: object.x, y0: object.y, x1: object.x + object.width, y1: object.y + layoutText(object).height };
   } else {
     const p = object.points;
     let x0 = Infinity;
@@ -138,9 +193,54 @@ function drawImage(ctx: CanvasRenderingContext2D, image: ImageObject, pictures: 
   ctx.strokeRect(image.x, image.y, image.width, image.height);
 }
 
+function drawText(ctx: CanvasRenderingContext2D, text: TextObject): void {
+  const { lines } = layoutText(text);
+  ctx.font = `${text.size}px ${TEXT_FONT}`;
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = text.color;
+  const step = text.size * LINE_HEIGHT;
+  for (let i = 0; i < lines.length; i++) ctx.fillText(lines[i], text.x, text.y + step * (i + 0.5));
+}
+
+function drawNote(ctx: CanvasRenderingContext2D, note: NoteObject): void {
+  // A soft shadow lifts the note off the layer under it.
+  const lift = Math.min(note.width, note.height) * 0.02;
+  ctx.fillStyle = "rgba(27, 31, 35, 0.16)";
+  ctx.fillRect(note.x + lift * 0.6, note.y + lift * 1.4, note.width, note.height);
+  ctx.fillStyle = note.color;
+  ctx.fillRect(note.x, note.y, note.width, note.height);
+
+  // The note's ink is measured from its corner and never spills over its edge.
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(note.x, note.y, note.width, note.height);
+  ctx.clip();
+  ctx.translate(note.x, note.y);
+  for (const stroke of note.objects) drawStroke(ctx, stroke);
+  ctx.restore();
+}
+
 export function drawObject(ctx: CanvasRenderingContext2D, object: BoardObject, pictures: PictureSource): void {
-  if (object.type === "image") drawImage(ctx, object, pictures);
-  else drawStroke(ctx, object);
+  switch (object.type) {
+    case "stroke":
+      drawStroke(ctx, object);
+      break;
+    case "image":
+      drawImage(ctx, object, pictures);
+      break;
+    case "text":
+      drawText(ctx, object);
+      break;
+    case "note":
+      drawNote(ctx, object);
+      break;
+  }
+}
+
+/** The order a layer's objects are drawn in: sticky notes go on top of everything else on the layer. */
+export function drawOrder(objects: BoardObject[]): BoardObject[] {
+  if (!objects.some((object) => object.type === "note")) return objects;
+  return [...objects.filter((object) => object.type !== "note"), ...objects.filter((object) => object.type === "note")];
 }
 
 /** Point the context at the canvas through the view, for a display with `dpr` device pixels per pixel. */
@@ -194,7 +294,7 @@ export function renderBoard(
   ctx.imageSmoothingQuality = "high";
   for (const layer of board.layers) {
     if (!layer.visible) continue;
-    for (const object of layer.objects) {
+    for (const object of drawOrder(layer.objects)) {
       const box = bounds(object);
       if (box.x1 < left || box.x0 > right || box.y1 < top || box.y0 > bottom) continue;
       drawObject(ctx, object, pictures);
