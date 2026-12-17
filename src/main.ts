@@ -25,6 +25,9 @@ import {
   savePictures,
 } from "./store.js";
 import type { Pictures } from "./store.js";
+import { drawReadout, drawRulers } from "./ruler-draw.js";
+import { contains, findSnap, handlesOf, positionOnEdge, rotateAbout, snapToEdge, UNITS_PER_CM } from "./ruler-geometry.js";
+import type { Edge, Ruler, RulerKind } from "./ruler-geometry.js";
 import { splitByRect } from "./split.js";
 import { Toolbar } from "./toolbar.js";
 import { lassoCatches, scaleObject, translateObject } from "./transform.js";
@@ -66,6 +69,11 @@ const TEXT_COLOR = "#1b1f23";
 const TEXT_SIZE = 18;
 const TEXT_MAX_WIDTH = 480;
 const TEXT_MAX_LENGTH = 20000;
+/** How close to a ruler's edge, in screen pixels, a stroke must start to follow it. */
+const SNAP_REACH = 16;
+/** How close to a ruler's handle, in screen pixels, a press must be to take hold of it. */
+const HANDLE_GRAB = 18;
+const DEGREE = Math.PI / 180;
 
 const saved = loadPenSettings();
 let pens: PenSlot[] = saved?.pens ?? DEFAULT_PENS.map((pen) => ({ ...pen }));
@@ -81,6 +89,12 @@ const view = new View();
 
 /** Ids of the objects the lasso has picked up. They are always on the active layer. */
 let selection = new Set<string>();
+/**
+ * The rulers and protractor that are out. They are tools, not part of the
+ * board: they are not saved with it and undo does not touch them. Each one is
+ * moved and turned in place.
+ */
+const rulers: Ruler[] = [];
 /** New sticky notes take the colour that was picked last. */
 let noteColor = NOTE_COLORS[0];
 
@@ -208,6 +222,8 @@ function renderLive(): void {
   liveCtx.setTransform(1, 0, 0, 1, 0, 0);
   liveCtx.clearRect(0, 0, liveCanvas.width, liveCanvas.height);
 
+  drawRulers(liveCtx, rulers, view, width, height, dpr);
+
   if (gesture?.kind === "draw") {
     applyView(liveCtx, view, dpr);
     drawStroke(liveCtx, gesture.stroke);
@@ -246,6 +262,17 @@ function renderLive(): void {
     }
   }
   placeSelectionActions(frame);
+
+  if (gesture?.kind === "draw" && gesture.snap) {
+    // Along a ruler, show how long the line is. Round the protractor, show the angle the pen is at.
+    const points = gesture.stroke.points;
+    const position = positionOnEdge(gesture.snap, points[points.length - 3], points[points.length - 2]);
+    const text =
+      gesture.snap.type === "arc"
+        ? Math.round(position) + "°"
+        : (Math.abs(position - gesture.snapStart) / UNITS_PER_CM).toFixed(1) + " cm";
+    drawReadout(liveCtx, text, gesture.x, gesture.y - 36, dpr);
+  }
 
   if (eraserRing) {
     liveCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -309,6 +336,7 @@ const toolbar = new Toolbar(document.getElementById("ui") as HTMLElement, {
     setTool("lasso");
   },
   addNote,
+  toggleRuler,
   selectLayer(id) {
     activeId = id;
     selection = new Set();
@@ -361,6 +389,11 @@ function refreshToolbar(): void {
     eraserMode,
     layers: board.layers.map(({ id, name, visible, locked }) => ({ id, name, visible, locked })),
     activeLayerId: activeLayer().id,
+    rulers: {
+      long: rulers.some((ruler) => ruler.kind === "long"),
+      short: rulers.some((ruler) => ruler.kind === "short"),
+      protractor: rulers.some((ruler) => ruler.kind === "protractor"),
+    },
     zoom: view.zoom,
     canUndo: undoStack.length > 0,
     canRedo: redoStack.length > 0,
@@ -861,11 +894,64 @@ function deleteSelection(): void {
 
 document.getElementById("delete-selection")?.addEventListener("click", deleteSelection);
 
+// ---- Rulers and the protractor ---------------------------------------------
+
+/** Put a tool on the screen, or take it away if it is already out. */
+function toggleRuler(kind: RulerKind): void {
+  const index = rulers.findIndex((ruler) => ruler.kind === kind);
+  if (index >= 0) {
+    rulers.splice(index, 1);
+  } else {
+    // Each tool lands at its own height so they do not start on top of one another.
+    const offset = { long: 0, short: -150, protractor: 170 }[kind];
+    const [x, y] = view.toCanvas(width / 2, height / 2 + offset);
+    rulers.push({ kind, x, y, angle: 0 });
+  }
+  refreshToolbar();
+  redrawLive();
+}
+
+/** The front-most tool whose body is under a screen point. */
+function rulerAt(clientX: number, clientY: number): Ruler | null {
+  const [x, y] = view.toCanvas(clientX, clientY);
+  for (let i = rulers.length - 1; i >= 0; i--) {
+    if (contains(rulers[i], x, y, view.zoom)) return rulers[i];
+  }
+  return null;
+}
+
+function handlesFor(ruler: Ruler) {
+  const [centreX, centreY] = view.toCanvas(width / 2, height / 2);
+  return handlesOf(ruler, view.zoom, centreX, centreY);
+}
+
+/** The move or turn handle under a screen point, if there is one. */
+function handleAt(clientX: number, clientY: number): { ruler: Ruler; part: "grip" | "turn" } | null {
+  const [x, y] = view.toCanvas(clientX, clientY);
+  const grab = HANDLE_GRAB / view.zoom;
+  for (let i = rulers.length - 1; i >= 0; i--) {
+    const handles = handlesFor(rulers[i]);
+    if (Math.hypot(x - handles.turn[0], y - handles.turn[1]) <= grab) return { ruler: rulers[i], part: "turn" };
+    if (Math.hypot(x - handles.grip[0], y - handles.grip[1]) <= grab) return { ruler: rulers[i], part: "grip" };
+  }
+  return null;
+}
+
+/** Settle a tool on a whole number of degrees, so the angle shown is the angle it is at. */
+function settleAngle(ruler: Ruler): void {
+  const [pivotX, pivotY] = handlesFor(ruler).pivot;
+  rotateAbout(ruler, pivotX, pivotY, Math.round(ruler.angle / DEGREE) * DEGREE);
+}
+
 // ---- Pointer input ---------------------------------------------------------
 // Pen and mouse draw. Fingers pan and zoom.
 
 type Gesture =
-  | { kind: "draw"; pointerId: number; stroke: Stroke; isPen: boolean }
+  /** `snap` is the ruler edge the stroke follows, and `snapStart` where on that edge it began. x, y: the pen on screen. */
+  | { kind: "draw"; pointerId: number; stroke: Stroke; isPen: boolean; snap: Edge | null; snapStart: number; x: number; y: number }
+  | { kind: "ruler-move"; pointerId: number; ruler: Ruler; x: number; y: number }
+  /** The tool turns about the pivot. `offset` is the angle between the pen and the tool when it was grabbed. */
+  | { kind: "ruler-turn"; pointerId: number; ruler: Ruler; pivotX: number; pivotY: number; offset: number }
   | { kind: "erase"; pointerId: number; mode: EraserMode; before: Snapshot; x: number; y: number }
   | { kind: "pan"; pointerId: number; x: number; y: number }
   /** `path` is the loop so far, flat x, y in canvas units. */
@@ -886,6 +972,8 @@ let gesture: Gesture | null = null;
 let eraserRing: { x: number; y: number; radius: number } | null = null;
 let spaceDown = false;
 const fingers = new Map<number, { x: number; y: number }>();
+/** Fingers that landed on a ruler. They move and turn that ruler and leave the view alone. */
+const rulerFingers = new Map<number, { ruler: Ruler; x: number; y: number }>();
 
 function round(value: number): number {
   return Math.round(value * 100) / 100;
@@ -897,8 +985,9 @@ function pressureOf(event: PointerEvent): number {
   return Math.max(0.02, Math.min(1, event.pressure));
 }
 
-function addPoint(stroke: Stroke, event: PointerEvent, isPen: boolean): void {
-  const [x, y] = view.toCanvas(event.clientX, event.clientY);
+function addPoint(stroke: Stroke, event: PointerEvent, isPen: boolean, snap: Edge | null): void {
+  let [x, y] = view.toCanvas(event.clientX, event.clientY);
+  if (snap) [x, y] = snapToEdge(snap, x, y);
   const points = stroke.points;
   const last = points.length - 3;
   let pressure = pressureOf(event);
@@ -968,10 +1057,33 @@ function onPointerDown(event: PointerEvent): void {
 
   if (event.pointerType === "touch") {
     // A palm landing while the pen is writing must not move the view.
-    if (!gesture) fingers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    if (gesture) return;
+    const ruler = rulerAt(event.clientX, event.clientY);
+    if (ruler) rulerFingers.set(event.pointerId, { ruler, x: event.clientX, y: event.clientY });
+    else fingers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     return;
   }
   if (gesture) return;
+
+  // A ruler's handles work with any tool selected and on any layer.
+  const handle = event.button === 0 && !spaceDown ? handleAt(event.clientX, event.clientY) : null;
+  if (handle) {
+    const [x, y] = view.toCanvas(event.clientX, event.clientY);
+    if (handle.part === "grip") {
+      gesture = { kind: "ruler-move", pointerId: event.pointerId, ruler: handle.ruler, x, y };
+    } else {
+      const [pivotX, pivotY] = handlesFor(handle.ruler).pivot;
+      gesture = {
+        kind: "ruler-turn",
+        pointerId: event.pointerId,
+        ruler: handle.ruler,
+        pivotX,
+        pivotY,
+        offset: Math.atan2(y - pivotY, x - pivotX) - handle.ruler.angle,
+      };
+    }
+    return;
+  }
 
   if (event.pointerType === "mouse" && (event.button === 1 || (event.button === 0 && spaceDown))) {
     gesture = { kind: "pan", pointerId: event.pointerId, x: event.clientX, y: event.clientY };
@@ -1001,7 +1113,10 @@ function onPointerDown(event: PointerEvent): void {
   }
 
   const pen = pens[activePen];
-  const [x, y] = view.toCanvas(event.clientX, event.clientY);
+  let [x, y] = view.toCanvas(event.clientX, event.clientY);
+  // Starting on or beside a ruler makes the whole stroke follow that edge.
+  const snap = findSnap(rulers, x, y, view.zoom, SNAP_REACH / view.zoom);
+  if (snap) [x, y] = snapToEdge(snap, x, y);
   const stroke: Stroke = {
     type: "stroke",
     id: newId(),
@@ -1009,11 +1124,57 @@ function onPointerDown(event: PointerEvent): void {
     width: pen.width,
     points: [round(x), round(y), round(pressureOf(event))],
   };
-  gesture = { kind: "draw", pointerId: event.pointerId, stroke, isPen: event.pointerType === "pen" };
+  gesture = {
+    kind: "draw",
+    pointerId: event.pointerId,
+    stroke,
+    isPen: event.pointerType === "pen",
+    snap,
+    snapStart: snap ? positionOnEdge(snap, x, y) : 0,
+    x: event.clientX,
+    y: event.clientY,
+  };
+  redrawLive();
+}
+
+/** One finger slides a ruler. Two fingers on it slide and turn it. */
+function onRulerFingerMove(event: PointerEvent): void {
+  const finger = rulerFingers.get(event.pointerId);
+  if (!finger) return;
+  const ruler = finger.ruler;
+  const next = { x: event.clientX, y: event.clientY };
+  let other: { x: number; y: number } | null = null;
+  for (const [id, item] of rulerFingers) {
+    if (id !== event.pointerId && item.ruler === ruler) {
+      other = item;
+      break;
+    }
+  }
+
+  if (!other) {
+    ruler.x += (next.x - finger.x) / view.zoom;
+    ruler.y += (next.y - finger.y) / view.zoom;
+  } else {
+    const oldMidX = (finger.x + other.x) / 2;
+    const oldMidY = (finger.y + other.y) / 2;
+    const newMidX = (next.x + other.x) / 2;
+    const newMidY = (next.y + other.y) / 2;
+    ruler.x += (newMidX - oldMidX) / view.zoom;
+    ruler.y += (newMidY - oldMidY) / view.zoom;
+    const turn = Math.atan2(next.y - other.y, next.x - other.x) - Math.atan2(finger.y - other.y, finger.x - other.x);
+    const [pivotX, pivotY] = view.toCanvas(newMidX, newMidY);
+    rotateAbout(ruler, pivotX, pivotY, ruler.angle + turn);
+  }
+  finger.x = next.x;
+  finger.y = next.y;
   redrawLive();
 }
 
 function onFingerMove(event: PointerEvent): void {
+  if (rulerFingers.has(event.pointerId)) {
+    onRulerFingerMove(event);
+    return;
+  }
   const finger = fingers.get(event.pointerId);
   if (!finger) return;
   const next = { x: event.clientX, y: event.clientY };
@@ -1076,9 +1237,25 @@ function onPointerMove(event: PointerEvent): void {
 
   switch (gesture.kind) {
     case "draw":
-      for (const sample of samples) addPoint(gesture.stroke, sample, gesture.isPen);
+      for (const sample of samples) addPoint(gesture.stroke, sample, gesture.isPen, gesture.snap);
+      gesture.x = event.clientX;
+      gesture.y = event.clientY;
       redrawLive();
       break;
+    case "ruler-move":
+      gesture.ruler.x += cx - gesture.x;
+      gesture.ruler.y += cy - gesture.y;
+      gesture.x = cx;
+      gesture.y = cy;
+      redrawLive();
+      break;
+    case "ruler-turn": {
+      // Turn in whole degrees, so the angle shown is exact.
+      const angle = Math.atan2(cy - gesture.pivotY, cx - gesture.pivotX) - gesture.offset;
+      rotateAbout(gesture.ruler, gesture.pivotX, gesture.pivotY, Math.round(angle / DEGREE) * DEGREE);
+      redrawLive();
+      break;
+    }
     case "erase":
       for (const sample of samples) {
         eraseAlong(gesture.x, gesture.y, sample.clientX, sample.clientY, gesture.mode);
@@ -1122,6 +1299,15 @@ function onPointerMove(event: PointerEvent): void {
 function onPointerUp(event: PointerEvent): void {
   if (event.pointerType === "touch") {
     fingers.delete(event.pointerId);
+    const finger = rulerFingers.get(event.pointerId);
+    if (finger) {
+      rulerFingers.delete(event.pointerId);
+      const stillHeld = [...rulerFingers.values()].some((item) => item.ruler === finger.ruler);
+      if (!stillHeld && rulers.includes(finger.ruler)) {
+        settleAngle(finger.ruler);
+        redrawLive();
+      }
+    }
     return;
   }
   if (!gesture || gesture.pointerId !== event.pointerId) return;
@@ -1153,6 +1339,10 @@ function onPointerUp(event: PointerEvent): void {
       break;
     case "pan":
       refreshToolbar();
+      break;
+    case "ruler-move":
+    case "ruler-turn":
+      redrawLive();
       break;
     case "lasso": {
       const objects = activeLayer().objects;
@@ -1191,6 +1381,15 @@ liveCanvas.addEventListener(
   "wheel",
   (event) => {
     event.preventDefault();
+    const ruler = event.ctrlKey || event.metaKey ? null : rulerAt(event.clientX, event.clientY);
+    if (ruler) {
+      // Scrolling over a ruler turns it a degree at a time.
+      const [pivotX, pivotY] = handlesFor(ruler).pivot;
+      const step = event.deltaY > 0 || event.deltaX > 0 ? 1 : -1;
+      rotateAbout(ruler, pivotX, pivotY, (Math.round(ruler.angle / DEGREE) + step) * DEGREE);
+      redrawLive();
+      return;
+    }
     if (event.ctrlKey || event.metaKey) {
       view.zoomAt(event.clientX, event.clientY, Math.exp(-event.deltaY * 0.01));
     } else {
