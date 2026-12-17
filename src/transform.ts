@@ -1,7 +1,7 @@
 // Moving and resizing objects, and deciding what a lasso has caught.
 // Pure functions: objects are never changed in place, a new one is returned.
 
-import type { BoardObject, Stroke } from "./types.js";
+import type { BoardObject, NoteChild, Stroke } from "./types.js";
 
 function round(value: number): number {
   return Math.round(value * 100) / 100;
@@ -47,8 +47,8 @@ export function scaleObject(object: BoardObject, ax: number, ay: number, factor:
         y,
         width,
         height: object.height * factor,
-        // The ink is measured from the note's corner, so it scales about that corner.
-        objects: object.objects.map((stroke) => scaleStroke(stroke, 0, 0, factor)),
+        // Everything on the note is measured from its corner, so it scales about that corner.
+        objects: object.objects.map((child) => scaleObject(child, 0, 0, factor) as NoteChild),
       };
   }
 }

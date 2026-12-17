@@ -8,6 +8,11 @@ export interface Stroke {
   /** Pen thickness in canvas units at normal pressure. */
   width: number;
   points: number[];
+  /**
+   * A highlighter stroke: one even width whatever the pressure, see-through,
+   * and it darkens what is under it instead of covering it.
+   */
+  highlight?: boolean;
 }
 
 /** A pasted picture. The picture itself is a file inside the board bundle. */
@@ -50,11 +55,14 @@ export interface NoteObject {
   width: number;
   height: number;
   color: string;
-  /** Ink on the note. Its points are measured from the note's top-left corner, so it moves with the note. */
-  objects: Stroke[];
+  /** What is on the note. Positions are measured from the note's top-left corner, so everything moves with the note. */
+  objects: NoteChild[];
 }
 
-export type BoardObject = Stroke | ImageObject | TextObject | NoteObject;
+/** A sticky note can hold anything except another note. */
+export type NoteChild = Stroke | ImageObject | TextObject;
+
+export type BoardObject = NoteChild | NoteObject;
 
 export interface Layer {
   id: string;
@@ -69,7 +77,7 @@ export interface Layer {
 
 export interface Board {
   format: "whiteboard-board";
-  version: 3;
+  version: 4;
   /** Bottom layer first. */
   layers: Layer[];
 }
@@ -79,13 +87,13 @@ export interface PenSlot {
   width: number;
 }
 
-export type Tool = "pen" | "eraser" | "lasso";
+export type Tool = "pen" | "highlighter" | "eraser" | "lasso" | "text";
 
 /** "partial" rubs out part of a line; "stroke" removes the whole stroke. */
 export type EraserMode = "partial" | "stroke";
 
 export const BOARD_FORMAT = "whiteboard-board";
-export const BOARD_VERSION = 3;
+export const BOARD_VERSION = 4;
 
 let idCounter = 0;
 export function newId(): string {

@@ -14,6 +14,7 @@ export interface LayerInfo {
 export interface ToolbarState {
   pens: PenSlot[];
   activePen: number;
+  highlighter: PenSlot;
   tool: Tool;
   eraserMode: EraserMode;
   /** Bottom layer first, as in the board file. */
@@ -29,9 +30,12 @@ export interface ToolbarState {
 export interface ToolbarActions {
   selectPen(index: number): void;
   changePen(index: number, pen: PenSlot): void;
+  selectHighlighter(): void;
+  changeHighlighter(pen: PenSlot): void;
   selectEraser(): void;
   setEraserMode(mode: EraserMode): void;
   selectLasso(): void;
+  selectText(): void;
   addNote(): void;
   toggleRuler(kind: RulerKind): void;
   selectLayer(id: string): void;
@@ -48,12 +52,16 @@ export interface ToolbarActions {
   newBoard(): void;
   openBoard(): void;
   saveBoard(): void;
+  exportSvg(): void;
 }
 
 export const SWATCHES = [
   "#1b1f23", "#5f6b7a", "#1f5fd6", "#0d8fb8", "#1a8f4c", "#7a9a12",
   "#e0a100", "#e8590c", "#d62839", "#c2255c", "#7b3fc4", "#8a5a2b",
 ];
+export const HIGHLIGHT_SWATCHES = ["#ffe14d", "#a6e86f", "#ff9ecb", "#7fd4ff", "#ffb347"];
+export const MIN_HIGHLIGHT_WIDTH = 8;
+export const MAX_HIGHLIGHT_WIDTH = 40;
 export const MIN_PEN_WIDTH = 1;
 export const MAX_PEN_WIDTH = 16;
 
@@ -64,6 +72,8 @@ const PATHS = {
   eraser: '<path d="M8.5 19.5 3.8 14.8a1.6 1.6 0 0 1 0-2.3l8.7-8.7a1.6 1.6 0 0 1 2.3 0l5.4 5.4a1.6 1.6 0 0 1 0 2.3l-8 8z"/><path d="m8.6 8.9 6.5 6.5"/><path d="M8.5 19.5H20"/>',
   lasso: '<ellipse cx="12" cy="9.5" rx="8.5" ry="5.5" stroke-dasharray="2.6 2.6"/><path d="M6.5 14c-1.6 0-2.5.9-2.5 2s.9 2 2 2 2-.9 2-2c0 2.2-1 3.6-3 4.5"/>',
   note: '<path d="M5 4h14a1 1 0 0 1 1 1v9l-6 6H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1z"/><path d="M20 14h-5a1 1 0 0 0-1 1v5"/>',
+  text: '<path d="M5 6V4h14v2"/><path d="M12 4v16"/><path d="M9 20h6"/>',
+  export: '<path d="M12 15V4"/><path d="m7.5 8.5 4.5-4.5 4.5 4.5"/><path d="M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/>',
   ruler: '<path d="m3.5 15.5 12-12 5 5-12 12z"/><path d="m7 12 1.8 1.8M10 9l1.8 1.8M13 6l1.8 1.8"/>',
   layers: '<path d="m12 3 9 5-9 5-9-5z"/><path d="m3 12.5 9 5 9-5"/><path d="m3 17 9 5 9-5"/>',
   undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
@@ -97,7 +107,7 @@ function iconButton(className: string, html: string, label: string, onClick: () 
   return button;
 }
 
-type OpenPopover = number | "eraser" | "layers" | "rulers" | null;
+type OpenPopover = number | "highlighter" | "eraser" | "layers" | "rulers" | null;
 
 export class Toolbar {
   private state: ToolbarState | null = null;
@@ -105,6 +115,9 @@ export class Toolbar {
   private readonly popover: HTMLElement;
   private readonly penButtons: HTMLButtonElement[] = [];
   private readonly penDots: HTMLElement[] = [];
+  private readonly highlighterButton: HTMLButtonElement;
+  private readonly highlighterBar: HTMLElement;
+  private readonly textButton: HTMLButtonElement;
   private readonly eraserButton: HTMLButtonElement;
   private readonly lassoButton: HTMLButtonElement;
   private readonly rulerButton: HTMLButtonElement;
@@ -136,6 +149,13 @@ export class Toolbar {
       this.bar.append(button);
     }
 
+    this.highlighterButton = make("button", "tool pen");
+    this.highlighterButton.type = "button";
+    this.highlighterBar = make("span", "highlighter-bar");
+    this.highlighterButton.append(this.highlighterBar);
+    this.highlighterButton.addEventListener("click", () => this.onHighlighterClick());
+    this.bar.append(this.highlighterButton);
+
     this.bar.append(make("span", "divider"));
     this.eraserButton = iconButton("tool", icon(PATHS.eraser), "Eraser (E). Click again for its modes.", () =>
       this.onEraserClick(),
@@ -153,7 +173,11 @@ export class Toolbar {
       this.closePopovers();
       if (!wasOpen) this.showRulerPopover();
     });
-    this.bar.append(this.eraserButton, this.lassoButton, noteButton, this.rulerButton);
+    this.textButton = iconButton("tool", icon(PATHS.text), "Text (T). Click the board to type, or a text box to change it.", () => {
+      this.closePopovers();
+      actions.selectText();
+    });
+    this.bar.append(this.eraserButton, this.lassoButton, this.textButton, noteButton, this.rulerButton);
 
     this.bar.append(make("span", "divider"));
     this.layerButton = make("button", "tool layer-button");
@@ -185,6 +209,7 @@ export class Toolbar {
       iconButton("tool", icon(PATHS.newBoard), "New board", () => actions.newBoard()),
       iconButton("tool", icon(PATHS.open), "Open a board file (Ctrl+O)", () => actions.openBoard()),
       iconButton("tool", icon(PATHS.save), "Save the board to a file (Ctrl+S)", () => actions.saveBoard()),
+      iconButton("tool", icon(PATHS.export), "Export the board as an SVG drawing", () => actions.exportSvg()),
     );
 
     root.append(this.popover, this.bar);
@@ -206,6 +231,22 @@ export class Toolbar {
       button.title = label;
       button.setAttribute("aria-label", label);
     });
+
+    const highlighting = state.tool === "highlighter";
+    const barHeight = Math.round(
+      6 + ((state.highlighter.width - MIN_HIGHLIGHT_WIDTH) / (MAX_HIGHLIGHT_WIDTH - MIN_HIGHLIGHT_WIDTH)) * 16,
+    );
+    this.highlighterBar.style.height = barHeight + "px";
+    this.highlighterBar.style.background = state.highlighter.color;
+    this.highlighterButton.classList.toggle("active", highlighting);
+    this.highlighterButton.setAttribute("aria-pressed", String(highlighting));
+    const highlighterLabel = "Highlighter (H)" + (highlighting ? ". Click again to change it." : "");
+    this.highlighterButton.title = highlighterLabel;
+    this.highlighterButton.setAttribute("aria-label", highlighterLabel);
+
+    const typing = state.tool === "text";
+    this.textButton.classList.toggle("active", typing);
+    this.textButton.setAttribute("aria-pressed", String(typing));
 
     const erasing = state.tool === "eraser";
     this.eraserButton.classList.toggle("active", erasing);
@@ -251,6 +292,76 @@ export class Toolbar {
     this.closePopovers();
     if (!wasActive) this.actions.selectPen(index);
     else if (!wasOpen) this.showPenPopover(index);
+  }
+
+  private onHighlighterClick(): void {
+    const state = this.state;
+    if (!state) return;
+    const wasActive = state.tool === "highlighter";
+    const wasOpen = this.open === "highlighter";
+    this.closePopovers();
+    if (!wasActive) this.actions.selectHighlighter();
+    else if (!wasOpen) this.showHighlighterPopover();
+  }
+
+  private showHighlighterPopover(): void {
+    const state = this.state;
+    if (!state) return;
+    const pen = { ...state.highlighter };
+    const apply = (): void => this.actions.changeHighlighter({ ...pen });
+
+    const swatches = make("div", "swatches five");
+    const buttons: HTMLButtonElement[] = [];
+    const mark = (): void => {
+      for (const button of buttons) button.classList.toggle("active", button.dataset.color === pen.color);
+    };
+    for (const color of HIGHLIGHT_SWATCHES) {
+      const swatch = make("button", "swatch");
+      swatch.type = "button";
+      swatch.dataset.color = color;
+      swatch.style.background = color;
+      swatch.setAttribute("aria-label", "Colour " + color);
+      swatch.addEventListener("click", () => {
+        pen.color = color;
+        mark();
+        preview();
+        apply();
+      });
+      buttons.push(swatch);
+      swatches.append(swatch);
+    }
+
+    const widthRow = make("label", "row");
+    const widthLabel = make("span", "");
+    const slider = make("input");
+    slider.type = "range";
+    slider.id = "highlighter-width";
+    slider.min = String(MIN_HIGHLIGHT_WIDTH);
+    slider.max = String(MAX_HIGHLIGHT_WIDTH);
+    slider.step = "1";
+    slider.value = String(pen.width);
+    slider.addEventListener("input", () => {
+      pen.width = Number(slider.value);
+      preview();
+      apply();
+    });
+    widthRow.append(widthLabel, slider);
+
+    const box = make("div", "pen-preview tall");
+    const line = make("span", "pen-preview-line");
+    box.append(line);
+    const preview = (): void => {
+      widthLabel.textContent = "Thickness " + pen.width;
+      line.style.height = pen.width + "px";
+      line.style.background = pen.color;
+    };
+
+    const note = make("p", "popover-note", "Tints what is under it and leaves the writing dark.");
+    this.popover.replaceChildren(make("div", "popover-title", "Highlighter"), swatches, widthRow, box, note);
+    mark();
+    preview();
+    this.open = "highlighter";
+    this.place(this.highlighterButton);
   }
 
   private onEraserClick(): void {

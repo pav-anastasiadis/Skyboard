@@ -1,13 +1,14 @@
 import { eraseCircle, hitsStroke } from "./erase.js";
+import { boardToSvg } from "./export.js";
 import {
   applyView,
   bounds,
-  boundsOfAll,
   drawOrder,
   drawStroke,
   layoutText,
   maxWidth,
   measureLine,
+  PAPER,
   renderBoard,
   widthAt,
 } from "./render.js";
@@ -21,6 +22,7 @@ import {
   picturesUsed,
   saveAutosave,
   saveBoardFile,
+  saveFile,
   savePenSettings,
   savePictures,
 } from "./store.js";
@@ -38,6 +40,7 @@ import type {
   EraserMode,
   ImageObject,
   Layer,
+  NoteChild,
   NoteObject,
   PenSlot,
   Stroke,
@@ -64,10 +67,11 @@ const SELECT_BLUE = "#1f5fd6";
 const NOTE_COLORS = ["#fff3a6", "#ffd3e0", "#cfe6ff", "#d3f2c9"];
 /** A new sticky note's side in screen pixels. */
 const NOTE_SIZE = 220;
-const TEXT_COLOR = "#1b1f23";
 /** Pasted text: its size and widest line in screen pixels, and the most characters kept. */
 const TEXT_SIZE = 18;
 const TEXT_MAX_WIDTH = 480;
+/** How wide a new typed text box is before it has any text, in screen pixels. */
+const TEXT_TYPING_WIDTH = 320;
 const TEXT_MAX_LENGTH = 20000;
 /** How close to a ruler's edge, in screen pixels, a stroke must start to follow it. */
 const SNAP_REACH = 16;
@@ -79,6 +83,7 @@ const saved = loadPenSettings();
 let pens: PenSlot[] = saved?.pens ?? DEFAULT_PENS.map((pen) => ({ ...pen }));
 let activePen = saved && saved.activePen >= 0 && saved.activePen < 4 ? saved.activePen : 0;
 let eraserMode: EraserMode = saved?.eraserMode === "stroke" ? "stroke" : "partial";
+let highlighter: PenSlot = saved?.highlighter ?? { color: "#ffe14d", width: 20 };
 let tool: Tool = "pen";
 
 // Layers and objects are never changed in place. Every change makes a new
@@ -147,6 +152,8 @@ const liveCtx = liveCanvas.getContext("2d", { desynchronized: true }) as CanvasR
 const toast = document.getElementById("toast") as HTMLElement;
 const selectionActions = document.getElementById("selection-actions") as HTMLElement;
 const noteColors = document.getElementById("note-colors") as HTMLElement;
+const moveMenu = document.getElementById("move-to-layer") as HTMLSelectElement;
+const textEditor = document.getElementById("text-editor") as HTMLTextAreaElement;
 const noteColorButtons: HTMLButtonElement[] = NOTE_COLORS.map((color, index) => {
   const button = document.createElement("button");
   button.type = "button";
@@ -204,10 +211,69 @@ function redrawLive(): void {
   queueFrame();
 }
 
+/** Something on the active layer, and the sticky note it is on if it is on one. */
+interface Located {
+  object: BoardObject;
+  note: NoteObject | null;
+}
+
+/** Find an object on the active layer by its id, on the layer itself or on a sticky note. */
+function locate(id: string): Located | null {
+  for (const object of activeLayer().objects) {
+    if (object.id === id) return { object, note: null };
+    if (object.type !== "note") continue;
+    const child = object.objects.find((item) => item.id === id);
+    if (child) return { object: child, note: object };
+  }
+  return null;
+}
+
+/**
+ * What the lasso has picked up. A selected note brings everything on it, so
+ * things on a selected note are not listed again.
+ */
+function selectedItems(): Located[] {
+  const items: Located[] = [];
+  if (selection.size === 0) return items;
+  for (const object of activeLayer().objects) {
+    if (selection.has(object.id)) {
+      items.push({ object, note: null });
+    } else if (object.type === "note") {
+      for (const child of object.objects) {
+        if (selection.has(child.id)) items.push({ object: child, note: object });
+      }
+    }
+  }
+  return items;
+}
+
+/** An object's box in canvas units. Things on a note are measured from the note's corner. */
+function canvasBounds(item: Located): Box {
+  const box = bounds(item.object);
+  if (!item.note) return box;
+  const { x, y } = item.note;
+  return { x0: box.x0 + x, y0: box.y0 + y, x1: box.x1 + x, y1: box.y1 + y };
+}
+
+/** The box around everything selected, in canvas units. */
+function selectionBox(): Box | null {
+  let all: Box | null = null;
+  for (const item of selectedItems()) {
+    const box = canvasBounds(item);
+    if (!all) all = { ...box };
+    else {
+      all.x0 = Math.min(all.x0, box.x0);
+      all.y0 = Math.min(all.y0, box.y0);
+      all.x1 = Math.max(all.x1, box.x1);
+      all.y1 = Math.max(all.y1, box.y1);
+    }
+  }
+  return all;
+}
+
 /** The frame around the selection, in screen pixels. */
 function selectionFrame(): Box | null {
-  if (selection.size === 0) return null;
-  const box = boundsOfAll(activeLayer().objects.filter((object) => selection.has(object.id)));
+  const box = selectionBox();
   if (!box) return null;
   return {
     x0: (box.x0 - view.x) * view.zoom - SELECTION_PAD,
@@ -325,6 +391,19 @@ const toolbar = new Toolbar(document.getElementById("ui") as HTMLElement, {
     pens = pens.map((old, i) => (i === index ? pen : old));
     toolSettingsChanged();
   },
+  selectHighlighter() {
+    setTool("highlighter");
+  },
+  changeHighlighter(pen) {
+    highlighter = pen;
+    toolSettingsChanged();
+  },
+  selectText() {
+    setTool("text");
+  },
+  exportSvg() {
+    void exportSvg();
+  },
   selectEraser() {
     setTool("eraser");
   },
@@ -385,6 +464,7 @@ function refreshToolbar(): void {
   toolbar.update({
     pens,
     activePen,
+    highlighter,
     tool,
     eraserMode,
     layers: board.layers.map(({ id, name, visible, locked }) => ({ id, name, visible, locked })),
@@ -398,17 +478,30 @@ function refreshToolbar(): void {
     canUndo: undoStack.length > 0,
     canRedo: redoStack.length > 0,
   });
-  liveCanvas.style.cursor = tool === "eraser" ? "none" : "crosshair";
+  liveCanvas.style.cursor = tool === "eraser" ? "none" : tool === "text" ? "text" : "crosshair";
+  refreshMoveMenu();
+}
+
+/** The "Move to layer" menu lists every layer but the current one, front layer first. */
+function refreshMoveMenu(): void {
+  const current = activeLayer().id;
+  moveMenu.replaceChildren(new Option("Move to layer…", ""));
+  for (let i = board.layers.length - 1; i >= 0; i--) {
+    const layer = board.layers[i];
+    if (layer.id !== current) moveMenu.append(new Option(layer.name, layer.id));
+  }
+  moveMenu.hidden = board.layers.length < 2;
 }
 
 function setTool(next: Tool): void {
+  commitText();
   tool = next;
   if (tool !== "lasso") selection = new Set();
   toolSettingsChanged();
 }
 
 function toolSettingsChanged(): void {
-  savePenSettings({ pens, activePen, eraserMode });
+  savePenSettings({ pens, activePen, eraserMode, highlighter });
   if (tool !== "eraser") eraserRing = null;
   refreshToolbar();
   redrawLive();
@@ -477,6 +570,7 @@ document.addEventListener("visibilitychange", () => {
 window.addEventListener("pagehide", flushAutosave);
 
 function viewChanged(): void {
+  placeTextEditor();
   refreshToolbar();
   redraw();
   scheduleAutosave();
@@ -507,6 +601,7 @@ function changeLayers(layers: Layer[]): void {
 }
 
 function restore(state: Snapshot): void {
+  cancelText();
   board.layers = state.layers;
   activeId = state.activeId;
   activeId = activeLayer().id;
@@ -628,7 +723,7 @@ async function addPicture(blob: Blob): Promise<void> {
   const pictureWidth = (bitmap.width * fit) / view.zoom;
   const pictureHeight = (bitmap.height * fit) / view.zoom;
   const [centreX, centreY] = view.toCanvas(width / 2, height / 2);
-  const image: ImageObject = {
+  addPasted({
     type: "image",
     id,
     x: centreX - pictureWidth / 2,
@@ -636,34 +731,88 @@ async function addPicture(blob: Blob): Promise<void> {
     width: pictureWidth,
     height: pictureHeight,
     src,
-  };
+  });
+}
 
-  const before = snapshot();
-  setActiveObjects([...activeLayer().objects, image]);
+/**
+ * The sticky note a paste should land on. A selected note takes it, and so
+ * does the note that the selected thing is on. With nothing like that
+ * selected, it is the note under the middle of the screen, if there is one.
+ */
+function pasteNote(): NoteObject | null {
+  const items = selectedItems();
+  if (items.length === 1) {
+    if (items[0].note) return items[0].note;
+    if (items[0].object.type === "note") return items[0].object;
+  }
+  const [centreX, centreY] = view.toCanvas(width / 2, height / 2);
+  return noteAt(centreX, centreY);
+}
+
+/**
+ * Fit something onto a sticky note. A note cuts off whatever hangs over its
+ * edge, so text is wrapped to the note's width and a picture is shrunk to
+ * fit, and both are centred on the note.
+ */
+function fitOntoNote<T extends TextObject | ImageObject>(object: T, note: NoteObject): T {
+  const room = 0.88;
+  if (object.type === "text") {
+    const text = fitText({ ...object, width: Math.min(object.width, note.width * room) });
+    const box = bounds(text);
+    const textHeight = box.y1 - box.y0;
+    return {
+      ...text,
+      x: note.x + (note.width - text.width) / 2,
+      y: note.y + Math.max(note.height * 0.06, (note.height - textHeight) / 2),
+    } as T;
+  }
+  const shrink = Math.min(1, (note.width * room) / object.width, (note.height * room) / object.height);
+  const pictureWidth = object.width * shrink;
+  const pictureHeight = object.height * shrink;
+  return {
+    ...object,
+    x: note.x + (note.width - pictureWidth) / 2,
+    y: note.y + (note.height - pictureHeight) / 2,
+    width: pictureWidth,
+    height: pictureHeight,
+  };
+}
+
+/** Make something the one selected thing, with the lasso ready to move or resize it. */
+function selectNew(id: string): void {
   tool = "lasso";
   selection = new Set([id]);
   eraserRing = null;
-  record(before);
-  redraw();
 }
 
-/** Add something new to the active layer in the middle of the screen, selected, ready to be moved or resized. */
-function addSelected(make: (centreX: number, centreY: number) => BoardObject): void {
-  const [centreX, centreY] = view.toCanvas(width / 2, height / 2);
-  const object = make(centreX, centreY);
+/**
+ * Add pasted text or a pasted picture, selected. It goes on a sticky note
+ * when one is selected or under the middle of the screen (see pasteNote), and
+ * otherwise in the middle of the screen. `object` arrives centred on the screen.
+ */
+function addPasted(object: TextObject | ImageObject): void {
+  commitText();
+  const note = pasteNote();
   const before = snapshot();
-  setActiveObjects([...activeLayer().objects, object]);
-  tool = "lasso";
-  selection = new Set([object.id]);
-  eraserRing = null;
+  if (note) {
+    const child = translateObject(fitOntoNote(object, note), -note.x, -note.y) as NoteChild;
+    setActiveObjects(
+      activeLayer().objects.map((other) => (other === note ? { ...note, objects: [...note.objects, child] } : other)),
+    );
+  } else {
+    setActiveObjects([...activeLayer().objects, object]);
+  }
+  selectNew(object.id);
   record(before);
   redraw();
 }
 
 function addNote(): void {
   if (!canChangeLayer()) return;
+  commitText();
   const size = NOTE_SIZE / view.zoom;
-  addSelected((centreX, centreY) => ({
+  const [centreX, centreY] = view.toCanvas(width / 2, height / 2);
+  const note: NoteObject = {
     type: "note",
     id: newId(),
     x: centreX - size / 2,
@@ -672,32 +821,250 @@ function addNote(): void {
     height: size,
     color: noteColor,
     objects: [],
-  }));
+  };
+  const before = snapshot();
+  setActiveObjects([...activeLayer().objects, note]);
+  selectNew(note.id);
+  record(before);
+  redraw();
 }
 
-/** Put pasted text on the board as a text box. Long lines wrap. */
+function cleanText(value: string): string {
+  return value.replace(/\r\n?/g, "\n").replace(/\t/g, "    ").slice(0, TEXT_MAX_LENGTH);
+}
+
+/** Shrink a text box to its longest line, so its frame hugs the text. */
+function fitText(text: TextObject): TextObject {
+  const lines = layoutText(text).lines;
+  const widest = Math.max(...lines.map((line) => measureLine(line, text.size)));
+  return { ...text, width: Math.min(text.width, widest + text.size * 0.2) };
+}
+
+/** Put pasted text on the board as a text box, in the current pen's colour. Long lines wrap. */
 function addText(pasted: string): void {
-  const value = pasted.replace(/\r\n?/g, "\n").replace(/\t/g, "    ").trim().slice(0, TEXT_MAX_LENGTH);
+  const value = cleanText(pasted).trim();
   if (value === "" || !canChangeLayer()) return;
+  const fitted = fitText({
+    type: "text",
+    id: newId(),
+    x: 0,
+    y: 0,
+    width: Math.min(TEXT_MAX_WIDTH, width - 48) / view.zoom,
+    size: TEXT_SIZE / view.zoom,
+    color: pens[activePen].color,
+    text: value,
+  });
+  const box = bounds(fitted);
+  const [centreX, centreY] = view.toCanvas(width / 2, height / 2);
+  addPasted({ ...fitted, x: centreX - (box.x1 - box.x0) / 2, y: centreY - (box.y1 - box.y0) / 2 });
+}
+
+// ---- Typing text -----------------------------------------------------------
+// A text box is typed in an ordinary text field laid exactly over its place
+// on the board. When the field is left, the text goes onto the board.
+
+interface Editing {
+  /** The text box being changed, or null for a new one. */
+  original: Located | null;
+  /** Where the box is and how it looks, in canvas units. */
+  draft: TextObject;
+  /**
+   * True for a box whose text did not wrap. It gets room to grow while it is
+   * typed in, and hugs its text again afterwards. A box that wraps keeps the
+   * width it was given.
+   */
+  refit: boolean;
+  /** For a new box typed onto a sticky note: that note's id. The text goes on that note. */
+  into?: string;
+}
+let editing: Editing | null = null;
+
+/** The gap between a sticky note's edge and text typed onto it, for a note of this width. */
+function noteMargin(note: NoteObject): number {
+  return note.width * 0.06;
+}
+
+function placeTextEditor(): void {
+  if (!editing) return;
+  const draft = editing.draft;
+  textEditor.style.left = (draft.x - view.x) * view.zoom + "px";
+  textEditor.style.top = (draft.y - view.y) * view.zoom + "px";
+  textEditor.style.width = draft.width * view.zoom + "px";
+  textEditor.style.fontSize = draft.size * view.zoom + "px";
+  textEditor.style.color = draft.color;
+  textEditor.style.height = "auto";
+  textEditor.style.height = textEditor.scrollHeight + "px";
+}
+
+/** `fromKeyboard` is true when a key press opened the field, so there is no click to wait for. */
+function openTextEditor(next: Editing, fromKeyboard = false): void {
+  commitText();
+  // The field covers the text it replaces, in the colour of what is behind it.
+  const behind = next.original?.note ?? activeLayer().objects.find((object) => object.id === next.into);
+  editing = next;
+  selection = new Set();
+  textEditor.value = next.draft.text;
+  textEditor.style.background = behind?.type === "note" ? behind.color : PAPER;
+  textEditor.hidden = false;
+  placeTextEditor();
+  redrawLive();
+  const focus = (): void => {
+    textEditor.focus();
+    textEditor.setSelectionRange(textEditor.value.length, textEditor.value.length);
+  };
+  // After a click, wait for it to finish, or it takes the focus straight back.
+  if (fromKeyboard) focus();
+  else window.setTimeout(focus, 0);
+}
+
+/** Start a new text box at a canvas point, in the current pen's colour. */
+function typeAt(cx: number, cy: number): void {
   const size = TEXT_SIZE / view.zoom;
-  addSelected((centreX, centreY) => {
-    // Start as wide as allowed, then shrink the box to the longest line.
-    const text: TextObject = {
+  // On a sticky note the box stops short of the note's edge, so the text wraps on the note.
+  const note = noteAt(cx, cy);
+  const room = note ? Math.max(size * 3, note.x + note.width - cx - size * 0.5) : Infinity;
+  openTextEditor({
+    original: null,
+    refit: true,
+    draft: {
       type: "text",
       id: newId(),
-      x: 0,
-      y: 0,
-      width: Math.min(TEXT_MAX_WIDTH, width - 48) / view.zoom,
+      x: cx,
+      y: cy - (size * 1.35) / 2,
+      width: Math.min(TEXT_TYPING_WIDTH / view.zoom, room),
       size,
-      color: TEXT_COLOR,
-      text: value,
-    };
-    const lines = layoutText(text).lines;
-    const widest = Math.max(...lines.map((line) => measureLine(line, size)));
-    const fitted: TextObject = { ...text, width: Math.min(text.width, widest + size * 0.2) };
-    const box = bounds(fitted);
-    return { ...fitted, x: centreX - (box.x1 - box.x0) / 2, y: centreY - (box.y1 - box.y0) / 2 };
+      color: pens[activePen].color,
+      text: "",
+    },
   });
+}
+
+/** Open a text box for typing. `append` is added to the end of its text, for a key that was just pressed. */
+function editText(item: Located, append = ""): void {
+  if (item.object.type !== "text") return;
+  const text = item.object;
+  const note = item.note;
+  const refit = layoutText(text).lines.length === text.text.split("\n").length;
+  const placed = note ? (translateObject(text, note.x, note.y) as TextObject) : text;
+  // A box that has not wrapped gets room to grow, but on a sticky note only as far as the note's edge.
+  const room = note ? Math.max(text.width, note.width - text.x - noteMargin(note)) : Infinity;
+  const width = refit ? Math.min(Math.max(placed.width, TEXT_TYPING_WIDTH / view.zoom), room) : placed.width;
+  openTextEditor({ original: item, draft: { ...placed, width, text: text.text + append }, refit }, append !== "");
+}
+
+/**
+ * Type onto a sticky note from the keyboard. The text starts at the note's
+ * top-left corner and wraps at its right edge. If the note already has text
+ * there, typing carries on at the end of it.
+ */
+function typeOnNote(note: NoteObject, first: string): void {
+  const margin = noteMargin(note);
+  const existing = note.objects.find(
+    (child) => child.type === "text" && Math.abs(child.x - margin) < 0.5 && Math.abs(child.y - margin) < 0.5,
+  );
+  if (existing) {
+    editText({ object: existing, note }, first);
+    return;
+  }
+  openTextEditor(
+    {
+      original: null,
+      refit: true,
+      into: note.id,
+      draft: {
+        type: "text",
+        id: newId(),
+        x: note.x + margin,
+        y: note.y + margin,
+        width: note.width - 2 * margin,
+        size: TEXT_SIZE / view.zoom,
+        color: pens[activePen].color,
+        text: first,
+      },
+    },
+    true,
+  );
+}
+
+/** Drop what is being typed without changing the board. */
+function cancelText(): void {
+  editing = null;
+  textEditor.hidden = true;
+}
+
+/** Put what was typed onto the board. An emptied text box is removed. */
+function commitText(): void {
+  if (!editing) return;
+  const { original, draft, refit, into } = editing;
+  cancelText();
+  const value = cleanText(textEditor.value).trimEnd();
+
+  if (!original) {
+    if (value.trim() === "") return;
+    const text = fitText({ ...draft, text: value });
+    const note = activeLayer().objects.find((object) => object.id === into);
+    const before = snapshot();
+    if (note?.type === "note") {
+      // Typed onto a chosen note: it goes on that note, at the place it was typed.
+      const child = translateObject(text, -note.x, -note.y) as NoteChild;
+      setActiveObjects(
+        activeLayer().objects.map((object) => (object === note ? { ...note, objects: [...note.objects, child] } : object)),
+      );
+    } else {
+      setActiveObjects([...activeLayer().objects, text]);
+      rehome(new Set([text.id]));
+    }
+    record(before);
+    redraw();
+    return;
+  }
+
+  const old = original.object as TextObject;
+  if (value === old.text || !locate(old.id)) return;
+  const before = snapshot();
+  const next = refit ? fitText({ ...old, width: draft.width, text: value }) : { ...old, text: value };
+  const change = <T extends BoardObject>(object: T): T[] =>
+    object.id !== old.id ? [object] : value.trim() === "" ? [] : [next as T];
+  setActiveObjects(
+    activeLayer().objects.flatMap((object): BoardObject[] =>
+      object.type === "note" ? [{ ...object, objects: object.objects.flatMap(change) }] : change(object),
+    ),
+  );
+  record(before);
+  redraw();
+}
+
+textEditor.addEventListener("input", placeTextEditor);
+textEditor.addEventListener("blur", commitText);
+textEditor.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") commitText();
+});
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
+/** Save the visible layers as one SVG drawing, with the pictures inside it. */
+async function exportSvg(): Promise<void> {
+  commitText();
+  try {
+    const urls = new Map<string, string>();
+    for (const [path, blob] of pictureBlobs()) urls.set(path, await blobToDataUrl(blob));
+    const svg = boardToSvg(board, urls);
+    if (!svg) {
+      showToast("There is nothing on the board to export.");
+      return;
+    }
+    const name = await saveFile(new Blob([svg], { type: "image/svg+xml" }), "board.svg", "SVG drawing", ".svg");
+    if (name) showToast("Exported " + name);
+  } catch (error) {
+    showToast("Could not export: " + (error instanceof Error ? error.message : "unknown error"));
+  }
 }
 
 window.addEventListener("paste", (event) => {
@@ -813,19 +1180,110 @@ function eraseAlong(fromX: number, fromY: number, toX: number, toY: number, mode
 
 // ---- Selecting -------------------------------------------------------------
 
-/** The front-most object on the active layer under a canvas point, for a tap with the lasso. */
-function objectAt(cx: number, cy: number): BoardObject | null {
-  const objects = drawOrder(activeLayer().objects);
+/**
+ * The front-most thing on the active layer under a canvas point. On a sticky
+ * note, what is on the note comes before the note itself.
+ */
+function pick(cx: number, cy: number): Located | null {
   const slack = 6 / view.zoom;
-  for (let i = objects.length - 1; i >= 0; i--) {
-    const object = objects[i];
+  const hit = (object: BoardObject, x: number, y: number): boolean => {
     const box = bounds(object);
-    if (cx < box.x0 - slack || cx > box.x1 + slack || cy < box.y0 - slack || cy > box.y1 + slack) continue;
-    if (object.type !== "stroke") return object;
-    if (hitsStroke(object.points, cx, cy, slack + maxWidth(object.width) / 2)) return object;
+    if (x < box.x0 - slack || x > box.x1 + slack || y < box.y0 - slack || y > box.y1 + slack) return false;
+    return object.type !== "stroke" || hitsStroke(object.points, x, y, slack + maxWidth(object.width) / 2);
+  };
+  // Highlighter is wide and sits over what it marks, so it is only picked when nothing else is there.
+  const isHighlight = (object: BoardObject): boolean => object.type === "stroke" && object.highlight === true;
+  const frontMost = <T extends BoardObject>(list: T[], x: number, y: number): T | null => {
+    for (const wantHighlight of [false, true]) {
+      for (let i = list.length - 1; i >= 0; i--) {
+        if (isHighlight(list[i]) === wantHighlight && hit(list[i], x, y)) return list[i];
+      }
+    }
+    return null;
+  };
+
+  // A sticky note covers the rest of its layer, so notes are tried first.
+  const objects = drawOrder(activeLayer().objects);
+  const notes = objects.filter((object): object is NoteObject => object.type === "note");
+  const note = frontMost(notes, cx, cy);
+  if (note) {
+    const child = frontMost(note.objects, cx - note.x, cy - note.y);
+    return child ? { object: child, note } : { object: note, note: null };
   }
-  return null;
+  const object = frontMost(objects, cx, cy);
+  return object ? { object, note: null } : null;
 }
+
+/**
+ * Put things where they now belong. Something whose middle is over a sticky
+ * note goes onto that note, and something dragged off its note goes back to
+ * the layer. Notes themselves always stay on the layer.
+ */
+function rehome(ids: Iterable<string>): void {
+  for (const id of ids) {
+    const item = locate(id);
+    if (!item || item.object.type === "note") continue;
+    const child = item.object;
+    const from = item.note;
+    const onCanvas = from ? (translateObject(child, from.x, from.y) as NoteChild) : child;
+    const box = bounds(onCanvas);
+    const to = noteAt((box.x0 + box.x1) / 2, (box.y0 + box.y1) / 2);
+    if (to === from) continue;
+
+    const lifted = from
+      ? activeLayer().objects.map((object) =>
+          object === from ? { ...from, objects: from.objects.filter((other) => other !== child) } : object,
+        )
+      : activeLayer().objects.filter((object) => object !== child);
+    setActiveObjects(
+      to
+        ? lifted.map((object) =>
+            object === to
+              ? { ...to, objects: [...to.objects, translateObject(onCanvas, -to.x, -to.y) as NoteChild] }
+              : object,
+          )
+        : [...lifted, onCanvas],
+    );
+  }
+}
+
+/** The layer's objects with the selected ones taken out, from the layer and from its notes. */
+function withoutSelection(): BoardObject[] {
+  return activeLayer()
+    .objects.filter((object) => !selection.has(object.id))
+    .map((object) =>
+      object.type === "note" && object.objects.some((child) => selection.has(child.id))
+        ? { ...object, objects: object.objects.filter((child) => !selection.has(child.id)) }
+        : object,
+    );
+}
+
+/** Send what is selected to another layer. Things on a note come off it. */
+function moveSelectionToLayer(targetId: string): void {
+  const target = board.layers.find((layer) => layer.id === targetId);
+  const items = selectedItems();
+  if (!target || items.length === 0 || !canChangeLayer()) return;
+  if (target.locked) {
+    showToast(`${target.name} is locked. Unlock it to move things there.`);
+    return;
+  }
+  const moved = items.map((item) => (item.note ? translateObject(item.object, item.note.x, item.note.y) : item.object));
+  const before = snapshot();
+  setActiveObjects(withoutSelection());
+  board.layers = board.layers.map((layer) =>
+    layer.id === targetId ? { ...layer, objects: [...layer.objects, ...moved] } : layer,
+  );
+  selection = new Set();
+  record(before);
+  redraw();
+  showToast(`Moved to ${target.name}`);
+}
+
+moveMenu.addEventListener("change", () => {
+  const targetId = moveMenu.value;
+  moveMenu.value = "";
+  if (targetId) moveSelectionToLayer(targetId);
+});
 
 /**
  * Add a finished stroke to the active layer. Where it runs over a sticky note
@@ -886,7 +1344,7 @@ function setNoteColor(color: string): void {
 function deleteSelection(): void {
   if (selection.size === 0 || !canChangeLayer()) return;
   const before = snapshot();
-  setActiveObjects(activeLayer().objects.filter((object) => !selection.has(object.id)));
+  setActiveObjects(withoutSelection());
   selection = new Set();
   record(before);
   redraw();
@@ -954,6 +1412,7 @@ type Gesture =
   | { kind: "ruler-turn"; pointerId: number; ruler: Ruler; pivotX: number; pivotY: number; offset: number }
   | { kind: "erase"; pointerId: number; mode: EraserMode; before: Snapshot; x: number; y: number }
   | { kind: "pan"; pointerId: number; x: number; y: number }
+  | { kind: "text"; pointerId: number }
   /** `path` is the loop so far, flat x, y in canvas units. */
   | { kind: "lasso"; pointerId: number; path: number[]; startX: number; startY: number; far: boolean }
   | { kind: "move"; pointerId: number; before: Snapshot; base: BoardObject[]; startX: number; startY: number; moved: boolean }
@@ -1015,7 +1474,7 @@ function startLasso(event: PointerEvent): void {
       const [hx, hy] = frameCorners[i];
       if (Math.hypot(event.clientX - hx, event.clientY - hy) > HANDLE_REACH) continue;
       // Resize about the opposite corner of the objects themselves.
-      const box = boundsOfAll(base.filter((object) => selection.has(object.id))) as Box;
+      const box = selectionBox() as Box;
       const opposite = corners(box)[(i + 2) % 4];
       gesture = {
         kind: "scale",
@@ -1052,6 +1511,7 @@ function startLasso(event: PointerEvent): void {
 }
 
 function onPointerDown(event: PointerEvent): void {
+  commitText();
   toolbar.closePopovers();
   liveCanvas.setPointerCapture(event.pointerId);
 
@@ -1112,7 +1572,14 @@ function onPointerDown(event: PointerEvent): void {
     return;
   }
 
-  const pen = pens[activePen];
+  if (tool === "text") {
+    // The text field opens when the pen lifts, so the press does not take its focus away.
+    gesture = { kind: "text", pointerId: event.pointerId };
+    return;
+  }
+
+  const highlighting = tool === "highlighter";
+  const pen = highlighting ? highlighter : pens[activePen];
   let [x, y] = view.toCanvas(event.clientX, event.clientY);
   // Starting on or beside a ruler makes the whole stroke follow that edge.
   const snap = findSnap(rulers, x, y, view.zoom, SNAP_REACH / view.zoom);
@@ -1122,7 +1589,8 @@ function onPointerDown(event: PointerEvent): void {
     id: newId(),
     color: pen.color,
     width: pen.width,
-    points: [round(x), round(y), round(pressureOf(event))],
+    points: [round(x), round(y), highlighting ? 0.5 : round(pressureOf(event))],
+    ...(highlighting ? { highlight: true } : {}),
   };
   gesture = {
     kind: "draw",
@@ -1204,9 +1672,27 @@ function onFingerMove(event: PointerEvent): void {
   viewChanged();
 }
 
-/** Show the selected objects moved or resized from where they were when the drag began. */
-function transformSelection(base: BoardObject[], change: (object: BoardObject) => BoardObject): void {
-  setActiveObjects(base.map((object) => (selection.has(object.id) ? change(object) : object)));
+/**
+ * Show the selected objects moved or resized from where they were when the
+ * drag began. `change` is given the corner of the note the object is on (or
+ * 0, 0 on the layer), because things on a note are measured from that corner.
+ */
+function transformSelection(
+  base: BoardObject[],
+  change: (object: BoardObject, originX: number, originY: number) => BoardObject,
+): void {
+  setActiveObjects(
+    base.map((object) => {
+      if (selection.has(object.id)) return change(object, 0, 0);
+      if (object.type !== "note" || !object.objects.some((child) => selection.has(child.id))) return object;
+      return {
+        ...object,
+        objects: object.objects.map((child) =>
+          selection.has(child.id) ? (change(child, object.x, object.y) as NoteChild) : child,
+        ),
+      };
+    }),
+  );
   redraw();
 }
 
@@ -1290,7 +1776,9 @@ function onPointerMove(event: PointerEvent): void {
       const { anchorX, anchorY } = gesture;
       const factor = Math.max(0.05, Math.hypot(cx - anchorX, cy - anchorY) / gesture.startDistance);
       gesture.moved = true;
-      transformSelection(gesture.base, (object) => scaleObject(object, anchorX, anchorY, factor));
+      transformSelection(gesture.base, (object, originX, originY) =>
+        scaleObject(object, anchorX - originX, anchorY - originY, factor),
+      );
       break;
     }
   }
@@ -1347,20 +1835,42 @@ function onPointerUp(event: PointerEvent): void {
     case "lasso": {
       const objects = activeLayer().objects;
       if (finished.far) {
-        selection = new Set(objects.filter((object) => lassoCatches(object, finished.path, bounds(object))).map((object) => object.id));
+        const caught: string[] = [];
+        for (const object of objects) {
+          if (lassoCatches(object, finished.path, bounds(object))) {
+            caught.push(object.id);
+          } else if (object.type === "note") {
+            // A loop that does not take the note can still pick up things on it.
+            const loop = finished.path.map((value, i) => value - (i % 2 === 0 ? object.x : object.y));
+            for (const child of object.objects) {
+              if (lassoCatches(child, loop, bounds(child))) caught.push(child.id);
+            }
+          }
+        }
+        selection = new Set(caught);
       } else {
         // A tap picks up the one thing under it.
-        const hit = objectAt(finished.path[0], finished.path[1]);
-        selection = new Set(hit ? [hit.id] : []);
+        const hit = pick(finished.path[0], finished.path[1]);
+        selection = new Set(hit ? [hit.object.id] : []);
       }
       redrawLive();
       break;
     }
     case "move":
     case "scale":
-      if (finished.moved) record(finished.before);
+      if (finished.moved) {
+        rehome(selection);
+        record(finished.before);
+      }
       redraw();
       break;
+    case "text": {
+      const [x, y] = view.toCanvas(event.clientX, event.clientY);
+      const hit = pick(x, y);
+      if (hit?.object.type === "text") editText(hit);
+      else typeAt(x, y);
+      break;
+    }
   }
 }
 
@@ -1375,6 +1885,13 @@ liveCanvas.addEventListener("pointerleave", () => {
   }
 });
 liveCanvas.addEventListener("contextmenu", (event) => event.preventDefault());
+// With the lasso, a double tap on a text box opens it for typing.
+liveCanvas.addEventListener("dblclick", (event) => {
+  if (tool !== "lasso" || !canChangeLayer()) return;
+  const [x, y] = view.toCanvas(event.clientX, event.clientY);
+  const hit = pick(x, y);
+  if (hit?.object.type === "text") editText(hit);
+});
 
 // Mouse wheel and touchpad: scroll pans, pinch or Ctrl+scroll zooms.
 liveCanvas.addEventListener(
@@ -1420,6 +1937,17 @@ window.addEventListener("keydown", (event) => {
     return;
   }
 
+  // With a sticky note selected, typing writes on the note. Shortcut keys are letters too,
+  // so they wait until the note is let go of (Esc).
+  if (tool === "lasso" && event.key.length === 1 && !event.altKey && !event.isComposing) {
+    const note = selectedNote();
+    if (note && canChangeLayer()) {
+      typeOnNote(note, event.key);
+      event.preventDefault();
+      return;
+    }
+  }
+
   if (key === " ") {
     spaceDown = true;
     event.preventDefault();
@@ -1427,6 +1955,13 @@ window.addEventListener("keydown", (event) => {
     activePen = Number(key) - 1;
     toolbar.closePopovers();
     setTool("pen");
+  } else if (key === "h") {
+    toolbar.closePopovers();
+    setTool("highlighter");
+  } else if (key === "t") {
+    toolbar.closePopovers();
+    setTool("text");
+    event.preventDefault();
   } else if (key === "e") {
     toolbar.closePopovers();
     setTool("eraser");

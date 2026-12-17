@@ -79,6 +79,7 @@
   .tool.active { background: var(--accent-soft); box-shadow: inset 0 0 0 2px var(--accent); }
   .tool.zoom { width: 56px; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--muted); }
   .pen-dot { display: block; border-radius: 50%; box-shadow: 0 0 0 1px rgba(27, 31, 35, 0.15); }
+  .highlighter-bar { display: block; width: 26px; border-radius: 3px; box-shadow: 0 0 0 1px rgba(27, 31, 35, 0.12); }
 
   .popover {
     position: fixed;
@@ -94,6 +95,7 @@
   .popover-title { font-weight: 600; }
   .popover-note { margin: 0; color: var(--muted); font-size: 13px; }
   .swatches { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; }
+  .swatches.five { grid-template-columns: repeat(5, 36px); justify-content: space-between; }
   .swatch {
     aspect-ratio: 1;
     padding: 0;
@@ -107,6 +109,7 @@
   .row input[type="range"] { flex: 1; min-width: 0; accent-color: var(--accent); }
   .row input[type="color"] { width: 44px; height: 28px; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: none; }
   .pen-preview { display: grid; place-items: center; height: 28px; }
+  .pen-preview.tall { height: 44px; }
   .pen-preview-line { display: block; width: 100%; border-radius: 99px; }
 
   .modes { display: grid; gap: 6px; }
@@ -214,6 +217,24 @@
   #note-colors:not([hidden]) { display: flex; align-items: center; gap: 8px; padding: 0 8px 0 6px; }
   #note-colors .swatch { width: 24px; height: 24px; aspect-ratio: auto; }
 
+  #text-editor {
+    position: fixed;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    outline: 1.5px dashed var(--accent);
+    outline-offset: 5px;
+    border-radius: 1px;
+    resize: none;
+    overflow: hidden;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    line-height: 1.35;
+    transform-origin: 0 0;
+  }
+  #move-to-layer { max-width: 170px; }
+
   #toast {
     position: fixed;
     left: 50%;
@@ -232,7 +253,8 @@
 <body>
 <canvas id="board"></canvas>
 <canvas id="live" aria-label="Whiteboard canvas. Draw with a pen or mouse, pan and zoom with your fingers."></canvas>
-<div id="selection-actions" hidden><div id="note-colors" role="group" aria-label="Note colour" hidden></div><button id="delete-selection" class="text-button danger" type="button">Delete</button></div>
+<div id="selection-actions" hidden><div id="note-colors" role="group" aria-label="Note colour" hidden></div><select id="move-to-layer" class="text-button" aria-label="Move to another layer" hidden></select><button id="delete-selection" class="text-button danger" type="button">Delete</button></div>
+<textarea id="text-editor" aria-label="Text box" spellcheck="false" hidden></textarea>
 <div id="ui"></div>
 <div id="toast" role="status" hidden></div>
 <noscript>This app needs JavaScript.</noscript>

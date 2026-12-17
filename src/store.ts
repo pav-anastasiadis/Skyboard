@@ -12,6 +12,7 @@ export interface PenSettings {
   pens: PenSlot[];
   activePen: number;
   eraserMode: EraserMode;
+  highlighter?: PenSlot;
 }
 
 /** Picture files by their path inside the bundle. */
@@ -117,7 +118,7 @@ function checkObject(object: BoardObject): void {
       Array.isArray(object.objects);
     if (!ok) throw new Error("The board has a damaged sticky note.");
     for (const child of object.objects) {
-      if (!child || child.type !== "stroke") throw new Error("The board has a damaged sticky note.");
+      if (!child || (child.type as string) === "note") throw new Error("The board has a damaged sticky note.");
       checkObject(child);
     }
   } else {
@@ -145,7 +146,7 @@ export function normalizeBoard(data: unknown): Board {
     layers.push({
       id: layer.id,
       name: layer.name,
-      // Version 1 boards had no hide or lock. Versions 2 and 3 only added kinds of object.
+      // Version 1 boards had no hide or lock. Later versions only added kinds of object.
       visible: layer.visible !== false,
       locked: layer.locked === true,
       objects: layer.objects,
@@ -160,6 +161,10 @@ export function picturesUsed(board: Board): Set<string> {
   for (const layer of board.layers) {
     for (const object of layer.objects) {
       if (object.type === "image") used.add(object.src);
+      if (object.type !== "note") continue;
+      for (const child of object.objects) {
+        if (child.type === "image") used.add(child.src);
+      }
     }
   }
   return used;
@@ -375,4 +380,36 @@ export async function openBoardFile(): Promise<{ board: Board; pictures: Picture
   // Save goes back to the same file only when it is already a bundle.
   currentFile = handle && file.name.endsWith(FILE_EXTENSION) ? handle : null;
   return { ...result, name: file.name };
+}
+
+/** Save any file the app has made, such as an exported drawing. Resolves with its name, or null when cancelled. */
+export async function saveFile(
+  content: Blob,
+  suggestedName: string,
+  description: string,
+  extension: string,
+): Promise<string | null> {
+  const picker = window as unknown as PickerWindow;
+  if (picker.showSaveFilePicker) {
+    try {
+      const handle = await picker.showSaveFilePicker({
+        suggestedName,
+        types: [{ description, accept: { [content.type]: [extension] } }],
+      });
+      const writable = await handle.createWritable();
+      await writable.write(content);
+      await writable.close();
+      return handle.name;
+    } catch (error) {
+      if (isCancel(error)) return null;
+      throw error;
+    }
+  }
+  const url = URL.createObjectURL(content);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = suggestedName;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return suggestedName;
 }

@@ -133,6 +133,11 @@ export function drawStroke(ctx: CanvasRenderingContext2D, stroke: Stroke): void 
   const n = p.length / 3;
   if (n === 0) return;
 
+  if (stroke.highlight) {
+    drawHighlight(ctx, stroke);
+    return;
+  }
+
   if (n === 1) {
     ctx.fillStyle = stroke.color;
     ctx.beginPath();
@@ -179,6 +184,40 @@ export function drawStroke(ctx: CanvasRenderingContext2D, stroke: Stroke): void 
   ctx.stroke();
 }
 
+export const HIGHLIGHT_OPACITY = 0.55;
+
+/**
+ * A highlighter stroke is one even line, drawn in one go so it does not
+ * darken where it crosses itself. "Multiply" tints what is under it, the way
+ * a real highlighter does, so the writing stays as dark as it was.
+ */
+function drawHighlight(ctx: CanvasRenderingContext2D, stroke: Stroke): void {
+  const p = stroke.points;
+  const n = p.length / 3;
+  ctx.save();
+  ctx.globalAlpha = HIGHLIGHT_OPACITY;
+  ctx.globalCompositeOperation = "multiply";
+  if (n === 1) {
+    ctx.fillStyle = stroke.color;
+    ctx.beginPath();
+    ctx.arc(p[0], p[1], stroke.width / 2, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    ctx.strokeStyle = stroke.color;
+    ctx.lineWidth = stroke.width;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    ctx.moveTo(p[0], p[1]);
+    for (let i = 1; i < n - 1; i++) {
+      ctx.quadraticCurveTo(p[i * 3], p[i * 3 + 1], (p[i * 3] + p[i * 3 + 3]) / 2, (p[i * 3 + 1] + p[i * 3 + 4]) / 2);
+    }
+    ctx.lineTo(p[n * 3 - 3], p[n * 3 - 2]);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 function drawImage(ctx: CanvasRenderingContext2D, image: ImageObject, pictures: PictureSource): void {
   const picture = pictures(image.src);
   if (picture) {
@@ -202,7 +241,7 @@ function drawText(ctx: CanvasRenderingContext2D, text: TextObject): void {
   for (let i = 0; i < lines.length; i++) ctx.fillText(lines[i], text.x, text.y + step * (i + 0.5));
 }
 
-function drawNote(ctx: CanvasRenderingContext2D, note: NoteObject): void {
+function drawNote(ctx: CanvasRenderingContext2D, note: NoteObject, pictures: PictureSource): void {
   // A soft shadow lifts the note off the layer under it.
   const lift = Math.min(note.width, note.height) * 0.02;
   ctx.fillStyle = "rgba(27, 31, 35, 0.16)";
@@ -210,13 +249,13 @@ function drawNote(ctx: CanvasRenderingContext2D, note: NoteObject): void {
   ctx.fillStyle = note.color;
   ctx.fillRect(note.x, note.y, note.width, note.height);
 
-  // The note's ink is measured from its corner and never spills over its edge.
+  // What is on the note is measured from its corner and never spills over its edge.
   ctx.save();
   ctx.beginPath();
   ctx.rect(note.x, note.y, note.width, note.height);
   ctx.clip();
   ctx.translate(note.x, note.y);
-  for (const stroke of note.objects) drawStroke(ctx, stroke);
+  for (const child of note.objects) drawObject(ctx, child, pictures);
   ctx.restore();
 }
 
@@ -232,7 +271,7 @@ export function drawObject(ctx: CanvasRenderingContext2D, object: BoardObject, p
       drawText(ctx, object);
       break;
     case "note":
-      drawNote(ctx, object);
+      drawNote(ctx, object, pictures);
       break;
   }
 }
