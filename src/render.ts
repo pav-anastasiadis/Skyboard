@@ -1,9 +1,12 @@
-import type { Board, Stroke } from "./types.js";
+import type { Board, BoardObject, ImageObject, Stroke } from "./types.js";
 import type { View } from "./view.js";
 
 export const PAPER = "#fdfdfb";
 const GRID_DOT = "#d3d6dc";
 const GRID_SPACING = 32;
+
+/** Looks up the decoded picture for an image object's `src`, if it has loaded. */
+export type PictureSource = (src: string) => CanvasImageSource | undefined;
 
 /** Line width for a pen thickness at a given pressure. Pressure 0.5 gives the pen's own thickness. */
 export function widthAt(base: number, pressure: number): number {
@@ -22,27 +25,47 @@ export interface Box {
   y1: number;
 }
 
-const boxes = new WeakMap<Stroke, Box>();
+const boxes = new WeakMap<BoardObject, Box>();
 
-/** Bounding box of a stroke, padded by its widest line. Strokes are never mutated, so it is cached. */
-export function bounds(stroke: Stroke): Box {
-  let box = boxes.get(stroke);
+/** Bounding box of an object. A stroke's box is padded by its widest line. Objects are never mutated, so it is cached. */
+export function bounds(object: BoardObject): Box {
+  let box = boxes.get(object);
   if (box) return box;
-  const p = stroke.points;
-  let x0 = Infinity;
-  let y0 = Infinity;
-  let x1 = -Infinity;
-  let y1 = -Infinity;
-  for (let i = 0; i < p.length; i += 3) {
-    if (p[i] < x0) x0 = p[i];
-    if (p[i] > x1) x1 = p[i];
-    if (p[i + 1] < y0) y0 = p[i + 1];
-    if (p[i + 1] > y1) y1 = p[i + 1];
+  if (object.type === "image") {
+    box = { x0: object.x, y0: object.y, x1: object.x + object.width, y1: object.y + object.height };
+  } else {
+    const p = object.points;
+    let x0 = Infinity;
+    let y0 = Infinity;
+    let x1 = -Infinity;
+    let y1 = -Infinity;
+    for (let i = 0; i < p.length; i += 3) {
+      if (p[i] < x0) x0 = p[i];
+      if (p[i] > x1) x1 = p[i];
+      if (p[i + 1] < y0) y0 = p[i + 1];
+      if (p[i + 1] > y1) y1 = p[i + 1];
+    }
+    const pad = maxWidth(object.width) / 2;
+    box = { x0: x0 - pad, y0: y0 - pad, x1: x1 + pad, y1: y1 + pad };
   }
-  const pad = maxWidth(stroke.width) / 2;
-  box = { x0: x0 - pad, y0: y0 - pad, x1: x1 + pad, y1: y1 + pad };
-  boxes.set(stroke, box);
+  boxes.set(object, box);
   return box;
+}
+
+/** The box around several objects, or null when there are none. */
+export function boundsOfAll(objects: Iterable<BoardObject>): Box | null {
+  let all: Box | null = null;
+  for (const object of objects) {
+    const box = bounds(object);
+    if (!all) all = { ...box };
+    else {
+      all.x0 = Math.min(all.x0, box.x0);
+      all.y0 = Math.min(all.y0, box.y0);
+      all.x1 = Math.max(all.x1, box.x1);
+      all.y1 = Math.max(all.y1, box.y1);
+    }
+  }
+  return all;
 }
 
 /**
@@ -101,6 +124,25 @@ export function drawStroke(ctx: CanvasRenderingContext2D, stroke: Stroke): void 
   ctx.stroke();
 }
 
+function drawImage(ctx: CanvasRenderingContext2D, image: ImageObject, pictures: PictureSource): void {
+  const picture = pictures(image.src);
+  if (picture) {
+    ctx.drawImage(picture, image.x, image.y, image.width, image.height);
+    return;
+  }
+  // The picture is still loading, or its file is missing from the bundle.
+  ctx.fillStyle = "#eceef1";
+  ctx.fillRect(image.x, image.y, image.width, image.height);
+  ctx.strokeStyle = "#c3c8d0";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(image.x, image.y, image.width, image.height);
+}
+
+export function drawObject(ctx: CanvasRenderingContext2D, object: BoardObject, pictures: PictureSource): void {
+  if (object.type === "image") drawImage(ctx, object, pictures);
+  else drawStroke(ctx, object);
+}
+
 /** Point the context at the canvas through the view, for a display with `dpr` device pixels per pixel. */
 export function applyView(ctx: CanvasRenderingContext2D, view: View, dpr: number): void {
   const s = view.zoom * dpr;
@@ -128,7 +170,7 @@ function drawGrid(ctx: CanvasRenderingContext2D, view: View, width: number, heig
   }
 }
 
-/** Redraw everything that is on screen. `width` and `height` are in CSS pixels. */
+/** Redraw everything that is on screen, bottom layer first. `width` and `height` are in CSS pixels. */
 export function renderBoard(
   ctx: CanvasRenderingContext2D,
   board: Board,
@@ -136,6 +178,7 @@ export function renderBoard(
   width: number,
   height: number,
   dpr: number,
+  pictures: PictureSource,
 ): void {
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.fillStyle = PAPER;
@@ -148,11 +191,13 @@ export function renderBoard(
   const bottom = view.y + height / view.zoom;
 
   applyView(ctx, view, dpr);
+  ctx.imageSmoothingQuality = "high";
   for (const layer of board.layers) {
+    if (!layer.visible) continue;
     for (const object of layer.objects) {
       const box = bounds(object);
       if (box.x1 < left || box.x0 > right || box.y1 < top || box.y0 > bottom) continue;
-      drawStroke(ctx, object);
+      drawObject(ctx, object, pictures);
     }
   }
 }

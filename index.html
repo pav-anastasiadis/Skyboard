@@ -126,6 +126,91 @@
   .mode:hover { background: var(--hover); }
   .mode.active { border-color: var(--accent); background: var(--accent-soft); }
 
+  .tool.layer-button {
+    width: auto;
+    max-width: 170px;
+    padding: 0 12px 0 10px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .layer-button svg { flex: none; }
+  .layer-button-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+  .layer-button.blocked { color: var(--muted); }
+
+  .popover.wide { width: 330px; max-width: calc(100vw - 16px); }
+  .popover-header, .popover-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .layers { display: grid; gap: 4px; max-height: min(46vh, 320px); overflow-y: auto; }
+  .layer {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    border: 1px solid transparent;
+    border-radius: 10px;
+  }
+  .layer.active { border-color: var(--accent); background: var(--accent-soft); }
+  .layer-name, .layer-rename {
+    flex: 1;
+    min-width: 0;
+    height: 36px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    text-align: left;
+  }
+  .layer-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+  .layer.active .layer-name { font-weight: 600; cursor: text; }
+  .layer-rename { background: var(--panel); box-shadow: inset 0 0 0 2px var(--accent); outline: none; }
+  .mini {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .mini:hover, .layer-name:hover { background: rgba(27, 31, 35, 0.07); }
+  .mini:disabled { color: #c9ced6; cursor: default; background: transparent; }
+  .mini.off { color: #aab1bc; }
+  .mini.on { color: var(--accent); }
+  .mini:focus-visible, .layer-name:focus-visible, .text-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .text-button {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 34px;
+    padding: 0 12px;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: var(--panel);
+    color: var(--ink);
+    font: inherit;
+    cursor: pointer;
+  }
+  .text-button:hover { background: var(--hover); }
+  .text-button:disabled { color: #b6bcc6; cursor: default; background: var(--panel); }
+  .text-button.danger:not(:disabled) { color: #b3261e; }
+
+  #selection-actions {
+    position: fixed;
+    padding: 4px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    box-shadow: var(--shadow);
+  }
+  #selection-actions .text-button { border-color: transparent; }
+
   #toast {
     position: fixed;
     left: 50%;
@@ -144,6 +229,7 @@
 <body>
 <canvas id="board"></canvas>
 <canvas id="live" aria-label="Whiteboard canvas. Draw with a pen or mouse, pan and zoom with your fingers."></canvas>
+<div id="selection-actions" hidden><button id="delete-selection" class="text-button danger" type="button">Delete</button></div>
 <div id="ui"></div>
 <div id="toast" role="status" hidden></div>
 <noscript>This app needs JavaScript.</noscript>

@@ -1,12 +1,23 @@
-// The bottom menu: four pens, the eraser, undo and redo, zoom, and board files.
+// The bottom menu: four pens, the eraser, the lasso, layers, undo and redo,
+// zoom, and board files.
 
 import type { EraserMode, PenSlot, Tool } from "./types.js";
+
+export interface LayerInfo {
+  id: string;
+  name: string;
+  visible: boolean;
+  locked: boolean;
+}
 
 export interface ToolbarState {
   pens: PenSlot[];
   activePen: number;
   tool: Tool;
   eraserMode: EraserMode;
+  /** Bottom layer first, as in the board file. */
+  layers: LayerInfo[];
+  activeLayerId: string;
   zoom: number;
   canUndo: boolean;
   canRedo: boolean;
@@ -17,6 +28,15 @@ export interface ToolbarActions {
   changePen(index: number, pen: PenSlot): void;
   selectEraser(): void;
   setEraserMode(mode: EraserMode): void;
+  selectLasso(): void;
+  selectLayer(id: string): void;
+  addLayer(): void;
+  renameLayer(id: string, name: string): void;
+  deleteLayer(id: string): void;
+  /** Move a layer one step towards the front (+1) or the back (-1). */
+  moveLayer(id: string, direction: 1 | -1): void;
+  toggleLayerVisible(id: string): void;
+  toggleLayerLocked(id: string): void;
   undo(): void;
   redo(): void;
   resetZoom(): void;
@@ -32,16 +52,25 @@ export const SWATCHES = [
 export const MIN_PEN_WIDTH = 1;
 export const MAX_PEN_WIDTH = 16;
 
-const icon = (paths: string): string =>
-  `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+const icon = (paths: string, size = 22): string =>
+  `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
 
-const ICONS = {
-  eraser: icon('<path d="M8.5 19.5 3.8 14.8a1.6 1.6 0 0 1 0-2.3l8.7-8.7a1.6 1.6 0 0 1 2.3 0l5.4 5.4a1.6 1.6 0 0 1 0 2.3l-8 8z"/><path d="m8.6 8.9 6.5 6.5"/><path d="M8.5 19.5H20"/>'),
-  undo: icon('<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>'),
-  redo: icon('<path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/>'),
-  newBoard: icon('<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 12v6M9 15h6"/>'),
-  open: icon('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>'),
-  save: icon('<path d="M5 3h11l4 4v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M7 3v6h8V3"/><path d="M7 21v-7h10v7"/>'),
+const PATHS = {
+  eraser: '<path d="M8.5 19.5 3.8 14.8a1.6 1.6 0 0 1 0-2.3l8.7-8.7a1.6 1.6 0 0 1 2.3 0l5.4 5.4a1.6 1.6 0 0 1 0 2.3l-8 8z"/><path d="m8.6 8.9 6.5 6.5"/><path d="M8.5 19.5H20"/>',
+  lasso: '<ellipse cx="12" cy="9.5" rx="8.5" ry="5.5" stroke-dasharray="2.6 2.6"/><path d="M6.5 14c-1.6 0-2.5.9-2.5 2s.9 2 2 2 2-.9 2-2c0 2.2-1 3.6-3 4.5"/>',
+  layers: '<path d="m12 3 9 5-9 5-9-5z"/><path d="m3 12.5 9 5 9-5"/><path d="m3 17 9 5 9-5"/>',
+  undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
+  redo: '<path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/>',
+  newBoard: '<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 12v6M9 15h6"/>',
+  open: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  save: '<path d="M5 3h11l4 4v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M7 3v6h8V3"/><path d="M7 21v-7h10v7"/>',
+  eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  eyeOff: '<path d="M10.6 5.1A10.6 10.6 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3 3.9M6.5 6.6A17 17 0 0 0 2 12s3.6 7 10 7a10 10 0 0 0 5.4-1.6"/><path d="m3 3 18 18"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
+  lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+  unlock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/>',
+  up: '<path d="m6 15 6-6 6 6"/>',
+  down: '<path d="m6 9 6 6 6-6"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
 };
 
 function make<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text = ""): HTMLElementTagNameMap[K] {
@@ -51,8 +80,8 @@ function make<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", tex
   return node;
 }
 
-function iconButton(html: string, label: string, onClick: () => void): HTMLButtonElement {
-  const button = make("button", "tool");
+function iconButton(className: string, html: string, label: string, onClick: () => void): HTMLButtonElement {
+  const button = make("button", className);
   button.type = "button";
   button.innerHTML = html;
   button.title = label;
@@ -61,6 +90,8 @@ function iconButton(html: string, label: string, onClick: () => void): HTMLButto
   return button;
 }
 
+type OpenPopover = number | "eraser" | "layers" | null;
+
 export class Toolbar {
   private state: ToolbarState | null = null;
   private readonly bar: HTMLElement;
@@ -68,11 +99,16 @@ export class Toolbar {
   private readonly penButtons: HTMLButtonElement[] = [];
   private readonly penDots: HTMLElement[] = [];
   private readonly eraserButton: HTMLButtonElement;
+  private readonly lassoButton: HTMLButtonElement;
+  private readonly layerButton: HTMLButtonElement;
+  private readonly layerName: HTMLElement;
   private readonly undoButton: HTMLButtonElement;
   private readonly redoButton: HTMLButtonElement;
   private readonly zoomButton: HTMLButtonElement;
-  /** Which popover is open: a pen index, "eraser", or nothing. */
-  private open: number | "eraser" | null = null;
+  /** Which pop-up is open: a pen index, "eraser", "layers", or nothing. */
+  private open: OpenPopover = null;
+  /** The layer whose name is being typed, so the list is not rebuilt under the text box. */
+  private renaming: string | null = null;
 
   constructor(root: HTMLElement, private readonly actions: ToolbarActions) {
     this.bar = make("div", "toolbar");
@@ -93,12 +129,31 @@ export class Toolbar {
     }
 
     this.bar.append(make("span", "divider"));
-    this.eraserButton = iconButton(ICONS.eraser, "Eraser (E). Click again for its modes.", () => this.onEraserClick());
-    this.bar.append(this.eraserButton);
+    this.eraserButton = iconButton("tool", icon(PATHS.eraser), "Eraser (E). Click again for its modes.", () =>
+      this.onEraserClick(),
+    );
+    this.lassoButton = iconButton("tool", icon(PATHS.lasso), "Lasso (L). Circle things to move or resize them.", () => {
+      this.closePopovers();
+      actions.selectLasso();
+    });
+    this.bar.append(this.eraserButton, this.lassoButton);
 
     this.bar.append(make("span", "divider"));
-    this.undoButton = iconButton(ICONS.undo, "Undo (Ctrl+Z)", () => actions.undo());
-    this.redoButton = iconButton(ICONS.redo, "Redo (Ctrl+Y)", () => actions.redo());
+    this.layerButton = make("button", "tool layer-button");
+    this.layerButton.type = "button";
+    this.layerButton.innerHTML = icon(PATHS.layers);
+    this.layerName = make("span", "layer-button-name");
+    this.layerButton.append(this.layerName);
+    this.layerButton.addEventListener("click", () => {
+      const wasOpen = this.open === "layers";
+      this.closePopovers();
+      if (!wasOpen) this.showLayerPopover();
+    });
+    this.bar.append(this.layerButton);
+
+    this.bar.append(make("span", "divider"));
+    this.undoButton = iconButton("tool", icon(PATHS.undo), "Undo (Ctrl+Z)", () => actions.undo());
+    this.redoButton = iconButton("tool", icon(PATHS.redo), "Redo (Ctrl+Y)", () => actions.redo());
     this.bar.append(this.undoButton, this.redoButton);
 
     this.bar.append(make("span", "divider"));
@@ -110,9 +165,9 @@ export class Toolbar {
 
     this.bar.append(make("span", "divider"));
     this.bar.append(
-      iconButton(ICONS.newBoard, "New board", () => actions.newBoard()),
-      iconButton(ICONS.open, "Open a board file (Ctrl+O)", () => actions.openBoard()),
-      iconButton(ICONS.save, "Save the board to a file (Ctrl+S)", () => actions.saveBoard()),
+      iconButton("tool", icon(PATHS.newBoard), "New board", () => actions.newBoard()),
+      iconButton("tool", icon(PATHS.open), "Open a board file (Ctrl+O)", () => actions.openBoard()),
+      iconButton("tool", icon(PATHS.save), "Save the board to a file (Ctrl+S)", () => actions.saveBoard()),
     );
 
     root.append(this.popover, this.bar);
@@ -134,18 +189,35 @@ export class Toolbar {
       button.title = label;
       button.setAttribute("aria-label", label);
     });
+
     const erasing = state.tool === "eraser";
     this.eraserButton.classList.toggle("active", erasing);
     this.eraserButton.setAttribute("aria-pressed", String(erasing));
+    const lassoing = state.tool === "lasso";
+    this.lassoButton.classList.toggle("active", lassoing);
+    this.lassoButton.setAttribute("aria-pressed", String(lassoing));
+
+    const layer = state.layers.find((item) => item.id === state.activeLayerId);
+    this.layerName.textContent = layer?.name ?? "";
+    const layerNote = layer?.locked ? " (locked)" : layer && !layer.visible ? " (hidden)" : "";
+    this.layerButton.classList.toggle("blocked", layerNote !== "");
+    const layerLabel = `Layer: ${layer?.name ?? ""}${layerNote}. Click to see all ${state.layers.length}.`;
+    this.layerButton.title = layerLabel;
+    this.layerButton.setAttribute("aria-label", layerLabel);
+
     this.undoButton.disabled = !state.canUndo;
     this.redoButton.disabled = !state.canRedo;
     this.zoomButton.textContent = Math.round(state.zoom * 100) + "%";
+
+    if (this.open === "layers" && !this.renaming) this.showLayerPopover();
   }
 
   closePopovers(): void {
     if (this.open === null) return;
     this.open = null;
+    this.renaming = null;
     this.popover.hidden = true;
+    this.popover.classList.remove("wide");
     this.popover.replaceChildren();
   }
 
@@ -172,7 +244,7 @@ export class Toolbar {
   private showPenPopover(index: number): void {
     const state = this.state;
     if (!state) return;
-    let pen = { ...state.pens[index] };
+    const pen = { ...state.pens[index] };
     const apply = (): void => this.actions.changePen(index, { ...pen });
 
     const swatches = make("div", "swatches");
@@ -269,7 +341,113 @@ export class Toolbar {
     this.place(this.eraserButton);
   }
 
-  /** Float the popover just above the menu, centred on the button that opened it. */
+  private showLayerPopover(): void {
+    const state = this.state;
+    if (!state) return;
+    const actions = this.actions;
+    const count = state.layers.length;
+
+    const header = make("div", "popover-header");
+    header.append(make("div", "popover-title", count === 1 ? "1 layer" : count + " layers"));
+    const add = iconButton("text-button", icon(PATHS.plus, 16), "Add a layer above the current one", () =>
+      actions.addLayer(),
+    );
+    add.append(make("span", "", "New layer"));
+    header.append(add);
+
+    // The list reads like a stack of paper: the front layer is at the top.
+    const list = make("div", "layers");
+    for (let i = count - 1; i >= 0; i--) {
+      const layer = state.layers[i];
+      const active = layer.id === state.activeLayerId;
+      const row = make("div", "layer" + (active ? " active" : ""));
+
+      const eye = iconButton(
+        "mini" + (layer.visible ? "" : " off"),
+        icon(layer.visible ? PATHS.eye : PATHS.eyeOff, 18),
+        layer.visible ? `Hide ${layer.name}` : `Show ${layer.name}`,
+        () => actions.toggleLayerVisible(layer.id),
+      );
+      eye.setAttribute("aria-pressed", String(!layer.visible));
+
+      let name: HTMLElement;
+      if (this.renaming === layer.id) {
+        const input = make("input", "layer-rename");
+        input.type = "text";
+        input.id = "layer-rename";
+        input.value = layer.name;
+        input.maxLength = 40;
+        input.setAttribute("aria-label", "Layer name");
+        let done = false;
+        const finish = (save: boolean): void => {
+          if (done) return;
+          done = true;
+          this.renaming = null;
+          const value = input.value.trim();
+          if (save && value && value !== layer.name) actions.renameLayer(layer.id, value);
+          else this.showLayerPopover();
+        };
+        input.addEventListener("keydown", (event) => {
+          event.stopPropagation();
+          if (event.key === "Enter") finish(true);
+          else if (event.key === "Escape") finish(false);
+        });
+        input.addEventListener("blur", () => finish(true));
+        queueMicrotask(() => {
+          input.focus();
+          input.select();
+        });
+        name = input;
+      } else {
+        const button = make("button", "layer-name", layer.name);
+        button.type = "button";
+        button.title = active ? "Click to rename" : `Switch to ${layer.name}`;
+        button.setAttribute("aria-pressed", String(active));
+        button.addEventListener("click", () => {
+          if (active) {
+            this.renaming = layer.id;
+            this.showLayerPopover();
+          } else {
+            actions.selectLayer(layer.id);
+          }
+        });
+        name = button;
+      }
+
+      const lock = iconButton(
+        "mini" + (layer.locked ? " on" : ""),
+        icon(layer.locked ? PATHS.lock : PATHS.unlock, 18),
+        layer.locked ? `Unlock ${layer.name}` : `Lock ${layer.name}`,
+        () => actions.toggleLayerLocked(layer.id),
+      );
+      lock.setAttribute("aria-pressed", String(layer.locked));
+
+      const up = iconButton("mini", icon(PATHS.up, 18), `Bring ${layer.name} forward`, () => actions.moveLayer(layer.id, 1));
+      up.disabled = i === count - 1;
+      const down = iconButton("mini", icon(PATHS.down, 18), `Send ${layer.name} back`, () => actions.moveLayer(layer.id, -1));
+      down.disabled = i === 0;
+
+      row.append(eye, name, lock, up, down);
+      list.append(row);
+    }
+
+    const footer = make("div", "popover-footer");
+    const remove = make("button", "text-button danger", "Delete layer");
+    remove.type = "button";
+    remove.disabled = count === 1;
+    remove.title = count === 1 ? "A board needs at least one layer" : "Delete the current layer and everything on it";
+    remove.addEventListener("click", () => actions.deleteLayer(state.activeLayerId));
+    footer.append(make("span", "popover-note", "The pen writes on the highlighted layer."), remove);
+
+    const scroll = list.scrollTop;
+    this.popover.classList.add("wide");
+    this.popover.replaceChildren(header, list, footer);
+    list.scrollTop = scroll;
+    this.open = "layers";
+    this.place(this.layerButton);
+  }
+
+  /** Float the pop-up just above the menu, centred on the button that opened it. */
   private place(anchor: HTMLElement): void {
     this.popover.hidden = false;
     const anchorBox = anchor.getBoundingClientRect();

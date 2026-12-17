@@ -1,17 +1,23 @@
 import { eraseCircle, hitsStroke } from "./erase.js";
-import { applyView, bounds, drawStroke, maxWidth, renderBoard, widthAt } from "./render.js";
+import { applyView, bounds, boundsOfAll, drawStroke, maxWidth, renderBoard, widthAt } from "./render.js";
+import type { Box } from "./render.js";
 import {
   forgetCurrentFile,
   loadAutosave,
   loadPenSettings,
   openBoardFile,
+  pictureExtension,
+  picturesUsed,
   saveAutosave,
   saveBoardFile,
   savePenSettings,
+  savePictures,
 } from "./store.js";
+import type { Pictures } from "./store.js";
 import { Toolbar } from "./toolbar.js";
-import { newBoard, newId } from "./types.js";
-import type { Board, BoardObject, EraserMode, PenSlot, Stroke, Tool } from "./types.js";
+import { lassoCatches, scaleObject, translateObject } from "./transform.js";
+import { newBoard, newId, newLayer } from "./types.js";
+import type { Board, BoardObject, EraserMode, ImageObject, Layer, PenSlot, Stroke, Tool } from "./types.js";
 import { View } from "./view.js";
 
 // ---- State -----------------------------------------------------------------
@@ -25,6 +31,10 @@ const DEFAULT_PENS: PenSlot[] = [
 /** Eraser sizes in screen pixels, so the eraser feels the same at any zoom. */
 const ERASER_RADIUS: Record<EraserMode, number> = { partial: 12, stroke: 7 };
 const HISTORY_LIMIT = 200;
+/** Screen pixels between the selected objects and the frame drawn around them. */
+const SELECTION_PAD = 8;
+const HANDLE_REACH = 16;
+const SELECT_BLUE = "#1f5fd6";
 
 const saved = loadPenSettings();
 let pens: PenSlot[] = saved?.pens ?? DEFAULT_PENS.map((pen) => ({ ...pen }));
@@ -32,16 +42,54 @@ let activePen = saved && saved.activePen >= 0 && saved.activePen < 4 ? saved.act
 let eraserMode: EraserMode = saved?.eraserMode === "stroke" ? "stroke" : "partial";
 let tool: Tool = "pen";
 
+// Layers and objects are never changed in place. Every change makes a new
+// `board.layers` list, which is what makes undo cheap: a step is just the old list.
 let board: Board = newBoard();
+let activeId = board.layers[0].id;
 const view = new View();
 
-/** The layer the pen writes on. There is one layer until the layers slice. */
-const activeLayer = () => board.layers[board.layers.length - 1];
+/** Ids of the objects the lasso has picked up. They are always on the active layer. */
+let selection = new Set<string>();
 
-// Undo keeps earlier versions of the active layer's object list. Strokes are
-// never changed in place, so each version shares its strokes with the others.
-const undoStack: BoardObject[][] = [];
-const redoStack: BoardObject[][] = [];
+interface Picture {
+  blob: Blob;
+  bitmap: ImageBitmap;
+}
+/** Pasted pictures by their path in the board bundle. */
+const pictures = new Map<string, Picture>();
+const pictureSource = (src: string): CanvasImageSource | undefined => pictures.get(src)?.bitmap;
+
+interface Snapshot {
+  layers: Layer[];
+  activeId: string;
+}
+const undoStack: Snapshot[] = [];
+const redoStack: Snapshot[] = [];
+const snapshot = (): Snapshot => ({ layers: board.layers, activeId });
+
+/** The layer the pen writes on. */
+function activeLayer(): Layer {
+  return board.layers.find((layer) => layer.id === activeId) ?? board.layers[board.layers.length - 1];
+}
+
+function setActiveObjects(objects: BoardObject[]): void {
+  const id = activeLayer().id;
+  board.layers = board.layers.map((layer) => (layer.id === id ? { ...layer, objects } : layer));
+}
+
+/** False, with a note on screen, when the active layer is hidden or locked. */
+function canChangeLayer(): boolean {
+  const layer = activeLayer();
+  if (!layer.visible) {
+    showToast(`${layer.name} is hidden. Show it to change it.`);
+    return false;
+  }
+  if (layer.locked) {
+    showToast(`${layer.name} is locked. Unlock it to change it.`);
+    return false;
+  }
+  return true;
+}
 
 // ---- Canvases --------------------------------------------------------------
 
@@ -50,6 +98,7 @@ const liveCanvas = document.getElementById("live") as HTMLCanvasElement;
 const boardCtx = boardCanvas.getContext("2d", { alpha: false }) as CanvasRenderingContext2D;
 const liveCtx = liveCanvas.getContext("2d", { desynchronized: true }) as CanvasRenderingContext2D;
 const toast = document.getElementById("toast") as HTMLElement;
+const selectionActions = document.getElementById("selection-actions") as HTMLElement;
 
 let width = 0;
 let height = 0;
@@ -76,7 +125,7 @@ function queueFrame(): void {
     frameQueued = false;
     if (boardDirty) {
       boardDirty = false;
-      renderBoard(boardCtx, board, view, width, height, dpr);
+      renderBoard(boardCtx, board, view, width, height, dpr, pictureSource);
     }
     if (liveDirty) {
       liveDirty = false;
@@ -96,14 +145,63 @@ function redrawLive(): void {
   queueFrame();
 }
 
-/** The live canvas sits on top and holds only the stroke in progress and the eraser ring. */
+/** The frame around the selection, in screen pixels. */
+function selectionFrame(): Box | null {
+  if (selection.size === 0) return null;
+  const box = boundsOfAll(activeLayer().objects.filter((object) => selection.has(object.id)));
+  if (!box) return null;
+  return {
+    x0: (box.x0 - view.x) * view.zoom - SELECTION_PAD,
+    y0: (box.y0 - view.y) * view.zoom - SELECTION_PAD,
+    x1: (box.x1 - view.x) * view.zoom + SELECTION_PAD,
+    y1: (box.y1 - view.y) * view.zoom + SELECTION_PAD,
+  };
+}
+
+/** The live canvas sits on top and holds what is in progress: the stroke being drawn, the lasso, the eraser ring. */
 function renderLive(): void {
   liveCtx.setTransform(1, 0, 0, 1, 0, 0);
   liveCtx.clearRect(0, 0, liveCanvas.width, liveCanvas.height);
+
   if (gesture?.kind === "draw") {
     applyView(liveCtx, view, dpr);
     drawStroke(liveCtx, gesture.stroke);
   }
+
+  if (gesture?.kind === "lasso" && gesture.path.length >= 4) {
+    applyView(liveCtx, view, dpr);
+    const path = gesture.path;
+    liveCtx.beginPath();
+    liveCtx.moveTo(path[0], path[1]);
+    for (let i = 2; i < path.length; i += 2) liveCtx.lineTo(path[i], path[i + 1]);
+    liveCtx.closePath();
+    liveCtx.fillStyle = "rgba(31, 95, 214, 0.07)";
+    liveCtx.fill();
+    liveCtx.setLineDash([6 / view.zoom, 5 / view.zoom]);
+    liveCtx.lineWidth = 1.5 / view.zoom;
+    liveCtx.strokeStyle = SELECT_BLUE;
+    liveCtx.stroke();
+    liveCtx.setLineDash([]);
+  }
+
+  const frame = selectionFrame();
+  if (frame) {
+    liveCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    liveCtx.setLineDash([6, 4]);
+    liveCtx.lineWidth = 1.5;
+    liveCtx.strokeStyle = SELECT_BLUE;
+    liveCtx.strokeRect(frame.x0, frame.y0, frame.x1 - frame.x0, frame.y1 - frame.y0);
+    liveCtx.setLineDash([]);
+    liveCtx.fillStyle = "#ffffff";
+    for (const [x, y] of corners(frame)) {
+      liveCtx.beginPath();
+      liveCtx.rect(x - 5, y - 5, 10, 10);
+      liveCtx.fill();
+      liveCtx.stroke();
+    }
+  }
+  placeSelectionActions(frame);
+
   if (eraserRing) {
     liveCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     liveCtx.beginPath();
@@ -116,25 +214,68 @@ function renderLive(): void {
   }
 }
 
+function corners(box: Box): [number, number][] {
+  return [
+    [box.x0, box.y0],
+    [box.x1, box.y0],
+    [box.x1, box.y1],
+    [box.x0, box.y1],
+  ];
+}
+
+/** Keep the Delete button just above the selection, out of the way while it is being dragged. */
+function placeSelectionActions(frame: Box | null): void {
+  const show = frame !== null && gesture === null;
+  selectionActions.hidden = !show;
+  if (!show || !frame) return;
+  const boxWidth = selectionActions.offsetWidth;
+  const boxHeight = selectionActions.offsetHeight;
+  const left = Math.max(8, Math.min(width - boxWidth - 8, frame.x1 - boxWidth));
+  let top = frame.y0 - boxHeight - 10;
+  if (top < 8) top = Math.min(height - boxHeight - 90, frame.y1 + 10);
+  selectionActions.style.left = left + "px";
+  selectionActions.style.top = Math.max(8, top) + "px";
+}
+
 // ---- Toolbar ---------------------------------------------------------------
 
 const toolbar = new Toolbar(document.getElementById("ui") as HTMLElement, {
   selectPen(index) {
-    tool = "pen";
     activePen = index;
-    penSettingsChanged();
+    setTool("pen");
   },
   changePen(index, pen) {
     pens = pens.map((old, i) => (i === index ? pen : old));
-    penSettingsChanged();
+    toolSettingsChanged();
   },
   selectEraser() {
-    tool = "eraser";
-    penSettingsChanged();
+    setTool("eraser");
   },
   setEraserMode(mode) {
     eraserMode = mode;
-    penSettingsChanged();
+    toolSettingsChanged();
+  },
+  selectLasso() {
+    setTool("lasso");
+  },
+  selectLayer(id) {
+    activeId = id;
+    selection = new Set();
+    refreshToolbar();
+    redrawLive();
+    scheduleAutosave();
+  },
+  addLayer,
+  renameLayer(id, name) {
+    changeLayers(board.layers.map((layer) => (layer.id === id ? { ...layer, name } : layer)));
+  },
+  deleteLayer,
+  moveLayer,
+  toggleLayerVisible(id) {
+    changeLayers(board.layers.map((layer) => (layer.id === id ? { ...layer, visible: !layer.visible } : layer)));
+  },
+  toggleLayerLocked(id) {
+    changeLayers(board.layers.map((layer) => (layer.id === id ? { ...layer, locked: !layer.locked } : layer)));
   },
   undo,
   redo,
@@ -145,7 +286,12 @@ const toolbar = new Toolbar(document.getElementById("ui") as HTMLElement, {
   newBoard() {
     // Clearing is one undo step, so a slip is easy to take back.
     forgetCurrentFile();
-    if (activeLayer().objects.length > 0) replaceObjects([]);
+    const empty = board.layers.length === 1 && board.layers[0].objects.length === 0;
+    if (!empty) {
+      const fresh = newLayer("Layer 1");
+      activeIdAfterChange = fresh.id;
+      changeLayers([fresh]);
+    }
     showToast("New board");
   },
   openBoard() {
@@ -162,6 +308,8 @@ function refreshToolbar(): void {
     activePen,
     tool,
     eraserMode,
+    layers: board.layers.map(({ id, name, visible, locked }) => ({ id, name, visible, locked })),
+    activeLayerId: activeLayer().id,
     zoom: view.zoom,
     canUndo: undoStack.length > 0,
     canRedo: redoStack.length > 0,
@@ -169,7 +317,13 @@ function refreshToolbar(): void {
   liveCanvas.style.cursor = tool === "eraser" ? "none" : "crosshair";
 }
 
-function penSettingsChanged(): void {
+function setTool(next: Tool): void {
+  tool = next;
+  if (tool !== "lasso") selection = new Set();
+  toolSettingsChanged();
+}
+
+function toolSettingsChanged(): void {
   savePenSettings({ pens, activePen, eraserMode });
   if (tool !== "eraser") eraserRing = null;
   refreshToolbar();
@@ -181,7 +335,7 @@ function showToast(message: string): void {
   toast.textContent = message;
   toast.hidden = false;
   window.clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => (toast.hidden = true), 2200);
+  toastTimer = window.setTimeout(() => (toast.hidden = true), 2600);
 }
 
 // ---- Changes, undo, autosave -----------------------------------------------
@@ -191,6 +345,16 @@ function showToast(message: string): void {
 let autosaveTimer = 0;
 let saving = false;
 let saveAgain = false;
+
+function pictureBlobs(): Pictures {
+  const blobs: Pictures = new Map();
+  for (const path of picturesUsed(board)) {
+    const picture = pictures.get(path);
+    if (picture) blobs.set(path, picture.blob);
+  }
+  return blobs;
+}
+
 function writeAutosave(): void {
   window.clearTimeout(autosaveTimer);
   autosaveTimer = 0;
@@ -199,7 +363,11 @@ function writeAutosave(): void {
     return;
   }
   saving = true;
-  saveAutosave({ board, view: { x: view.x, y: view.y, zoom: view.zoom } })
+  saveAutosave({
+    board,
+    view: { x: view.x, y: view.y, zoom: view.zoom },
+    activeLayerId: activeId,
+  })
     .catch(() => {
       // Browser storage can be unavailable. Saving to a file still works.
     })
@@ -230,8 +398,8 @@ function viewChanged(): void {
   scheduleAutosave();
 }
 
-/** Record `before` as an undo step for the objects now on the active layer. */
-function commit(before: BoardObject[]): void {
+/** Record `before` as an undo step for the board as it is now. */
+function record(before: Snapshot): void {
   undoStack.push(before);
   if (undoStack.length > HISTORY_LIMIT) undoStack.shift();
   redoStack.length = 0;
@@ -239,39 +407,94 @@ function commit(before: BoardObject[]): void {
   writeAutosave();
 }
 
-function replaceObjects(objects: BoardObject[]): void {
-  const layer = activeLayer();
-  const before = layer.objects;
-  layer.objects = objects;
-  commit(before);
+/** Set by a change that also moves the active layer, such as adding one. */
+let activeIdAfterChange: string | null = null;
+
+/** Replace the layer list as one undo step. */
+function changeLayers(layers: Layer[]): void {
+  const before = snapshot();
+  board.layers = layers;
+  if (activeIdAfterChange) activeId = activeIdAfterChange;
+  activeIdAfterChange = null;
+  activeId = activeLayer().id;
+  selection = new Set();
+  record(before);
   redraw();
+}
+
+function restore(state: Snapshot): void {
+  board.layers = state.layers;
+  activeId = state.activeId;
+  activeId = activeLayer().id;
+  selection = new Set();
+  refreshToolbar();
+  redraw();
+  writeAutosave();
 }
 
 function undo(): void {
   const previous = undoStack.pop();
   if (!previous) return;
-  const layer = activeLayer();
-  redoStack.push(layer.objects);
-  layer.objects = previous;
-  refreshToolbar();
-  redraw();
-  writeAutosave();
+  redoStack.push(snapshot());
+  restore(previous);
 }
 
 function redo(): void {
   const next = redoStack.pop();
   if (!next) return;
-  const layer = activeLayer();
-  undoStack.push(layer.objects);
-  layer.objects = next;
-  refreshToolbar();
+  undoStack.push(snapshot());
+  restore(next);
+}
+
+// ---- Layers ----------------------------------------------------------------
+
+function addLayer(): void {
+  // "Layer N" with the first number that is not taken.
+  const names = new Set(board.layers.map((layer) => layer.name));
+  let number = board.layers.length + 1;
+  while (names.has("Layer " + number)) number += 1;
+  const layer = newLayer("Layer " + number);
+  const index = board.layers.findIndex((item) => item.id === activeLayer().id);
+  const layers = board.layers.slice();
+  layers.splice(index + 1, 0, layer);
+  activeIdAfterChange = layer.id;
+  changeLayers(layers);
+}
+
+function deleteLayer(id: string): void {
+  if (board.layers.length === 1) return;
+  const index = board.layers.findIndex((layer) => layer.id === id);
+  if (index < 0) return;
+  const layers = board.layers.filter((layer) => layer.id !== id);
+  if (id === activeId) activeIdAfterChange = layers[Math.max(0, index - 1)].id;
+  changeLayers(layers);
+}
+
+function moveLayer(id: string, direction: 1 | -1): void {
+  const index = board.layers.findIndex((layer) => layer.id === id);
+  const target = index + direction;
+  if (index < 0 || target < 0 || target >= board.layers.length) return;
+  const layers = board.layers.slice();
+  [layers[index], layers[target]] = [layers[target], layers[index]];
+  changeLayers(layers);
+}
+
+// ---- Board files and pictures ----------------------------------------------
+
+async function loadPictures(blobs: Iterable<[string, Blob]>): Promise<void> {
+  for (const [path, blob] of blobs) {
+    try {
+      pictures.set(path, { blob, bitmap: await createImageBitmap(blob) });
+    } catch {
+      // A picture that cannot be read shows as a grey box.
+    }
+  }
   redraw();
-  writeAutosave();
 }
 
 async function saveBoard(): Promise<void> {
   try {
-    const name = await saveBoardFile(board);
+    const name = await saveBoardFile(board, pictureBlobs());
     if (name) showToast("Saved " + name);
   } catch (error) {
     showToast("Could not save: " + (error instanceof Error ? error.message : "unknown error"));
@@ -283,55 +506,118 @@ async function openBoard(): Promise<void> {
     const result = await openBoardFile();
     if (!result) return;
     board = result.board;
+    activeId = board.layers[board.layers.length - 1].id;
+    selection = new Set();
     undoStack.length = 0;
     redoStack.length = 0;
+    pictures.clear();
     view.set(0, 0, 1);
     viewChanged();
+    writeAutosave();
     showToast("Opened " + result.name);
+    void savePictures(result.pictures).catch(() => {});
+    await loadPictures(result.pictures);
   } catch (error) {
     showToast(error instanceof Error ? error.message : "Could not open that file.");
   }
 }
 
+/** Put a pasted picture in the middle of the screen, selected, ready to be moved or resized. */
+async function addPicture(blob: Blob): Promise<void> {
+  if (!canChangeLayer()) return;
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(blob);
+  } catch {
+    showToast("That picture could not be read.");
+    return;
+  }
+  const id = newId();
+  const src = `images/${id}.${pictureExtension(blob.type)}`;
+  pictures.set(src, { blob, bitmap });
+  void savePictures(new Map([[src, blob]])).catch(() => {
+    // Browser storage can be unavailable. The picture is still saved with the board file.
+  });
+
+  // Its own size on screen, but never more than 60% of the window.
+  const fit = Math.min(1, (width * 0.6) / bitmap.width, (height * 0.6) / bitmap.height);
+  const pictureWidth = (bitmap.width * fit) / view.zoom;
+  const pictureHeight = (bitmap.height * fit) / view.zoom;
+  const [centreX, centreY] = view.toCanvas(width / 2, height / 2);
+  const image: ImageObject = {
+    type: "image",
+    id,
+    x: centreX - pictureWidth / 2,
+    y: centreY - pictureHeight / 2,
+    width: pictureWidth,
+    height: pictureHeight,
+    src,
+  };
+
+  const before = snapshot();
+  setActiveObjects([...activeLayer().objects, image]);
+  tool = "lasso";
+  selection = new Set([id]);
+  eraserRing = null;
+  record(before);
+  redraw();
+}
+
+window.addEventListener("paste", (event) => {
+  for (const item of event.clipboardData?.items ?? []) {
+    if (!item.type.startsWith("image/")) continue;
+    const file = item.getAsFile();
+    if (!file) continue;
+    event.preventDefault();
+    void addPicture(file);
+    return;
+  }
+});
+
 // ---- Erasing ---------------------------------------------------------------
 
-/** Erase at one canvas point. Returns true when something was removed. */
+/** Erase at one canvas point. Returns true when something was removed. Pictures are left alone. */
 function eraseAt(cx: number, cy: number, radius: number, mode: EraserMode): boolean {
-  const layer = activeLayer();
-  const objects = layer.objects;
+  const objects = activeLayer().objects;
   let result: BoardObject[] | null = null;
 
   for (let i = 0; i < objects.length; i++) {
-    const stroke = objects[i];
-    const box = bounds(stroke);
-    if (cx < box.x0 - radius || cx > box.x1 + radius || cy < box.y0 - radius || cy > box.y1 + radius) {
-      result?.push(stroke);
+    const object = objects[i];
+    const box = bounds(object);
+    if (
+      object.type !== "stroke" ||
+      cx < box.x0 - radius ||
+      cx > box.x1 + radius ||
+      cy < box.y0 - radius ||
+      cy > box.y1 + radius
+    ) {
+      result?.push(object);
       continue;
     }
 
     if (mode === "stroke") {
-      if (hitsStroke(stroke.points, cx, cy, radius + maxWidth(stroke.width) / 2)) {
+      if (hitsStroke(object.points, cx, cy, radius + maxWidth(object.width) / 2)) {
         result ??= objects.slice(0, i);
       } else {
-        result?.push(stroke);
+        result?.push(object);
       }
       continue;
     }
 
     // A dot has no length to cut, so the eraser has to reach its edge.
-    const isDot = stroke.points.length === 3;
-    const reach = isDot ? radius + widthAt(stroke.width, stroke.points[2]) / 2 : radius;
-    const pieces = eraseCircle(stroke.points, cx, cy, reach);
+    const isDot = object.points.length === 3;
+    const reach = isDot ? radius + widthAt(object.width, object.points[2]) / 2 : radius;
+    const pieces = eraseCircle(object.points, cx, cy, reach);
     if (!pieces) {
-      result?.push(stroke);
+      result?.push(object);
       continue;
     }
     result ??= objects.slice(0, i);
-    for (const points of pieces) result.push({ ...stroke, id: newId(), points });
+    for (const points of pieces) result.push({ ...object, id: newId(), points });
   }
 
   if (!result) return false;
-  layer.objects = result;
+  setActiveObjects(result);
   return true;
 }
 
@@ -349,13 +635,53 @@ function eraseAlong(fromX: number, fromY: number, toX: number, toY: number, mode
   if (changed) boardDirty = true;
 }
 
+// ---- Selecting -------------------------------------------------------------
+
+/** The front-most object on the active layer under a canvas point, for a tap with the lasso. */
+function objectAt(cx: number, cy: number): BoardObject | null {
+  const objects = activeLayer().objects;
+  const slack = 6 / view.zoom;
+  for (let i = objects.length - 1; i >= 0; i--) {
+    const object = objects[i];
+    const box = bounds(object);
+    if (cx < box.x0 - slack || cx > box.x1 + slack || cy < box.y0 - slack || cy > box.y1 + slack) continue;
+    if (object.type === "image") return object;
+    if (hitsStroke(object.points, cx, cy, slack + maxWidth(object.width) / 2)) return object;
+  }
+  return null;
+}
+
+function deleteSelection(): void {
+  if (selection.size === 0 || !canChangeLayer()) return;
+  const before = snapshot();
+  setActiveObjects(activeLayer().objects.filter((object) => !selection.has(object.id)));
+  selection = new Set();
+  record(before);
+  redraw();
+}
+
+document.getElementById("delete-selection")?.addEventListener("click", deleteSelection);
+
 // ---- Pointer input ---------------------------------------------------------
 // Pen and mouse draw. Fingers pan and zoom.
 
 type Gesture =
   | { kind: "draw"; pointerId: number; stroke: Stroke; isPen: boolean }
-  | { kind: "erase"; pointerId: number; mode: EraserMode; before: BoardObject[]; x: number; y: number }
-  | { kind: "pan"; pointerId: number; x: number; y: number };
+  | { kind: "erase"; pointerId: number; mode: EraserMode; before: Snapshot; x: number; y: number }
+  | { kind: "pan"; pointerId: number; x: number; y: number }
+  /** `path` is the loop so far, flat x, y in canvas units. */
+  | { kind: "lasso"; pointerId: number; path: number[]; startX: number; startY: number; far: boolean }
+  | { kind: "move"; pointerId: number; before: Snapshot; base: BoardObject[]; startX: number; startY: number; moved: boolean }
+  | {
+      kind: "scale";
+      pointerId: number;
+      before: Snapshot;
+      base: BoardObject[];
+      anchorX: number;
+      anchorY: number;
+      startDistance: number;
+      moved: boolean;
+    };
 
 let gesture: Gesture | null = null;
 let eraserRing: { x: number; y: number; radius: number } | null = null;
@@ -389,6 +715,54 @@ function isPenEraser(event: PointerEvent): boolean {
   return event.pointerType === "pen" && (event.button === 5 || (event.buttons & 32) !== 0);
 }
 
+/** Start a lasso gesture: resize from a corner, move from inside the frame, or draw a new loop. */
+function startLasso(event: PointerEvent): void {
+  const [cx, cy] = view.toCanvas(event.clientX, event.clientY);
+  const frame = selectionFrame();
+
+  if (frame) {
+    const base = activeLayer().objects;
+    const frameCorners = corners(frame);
+    for (let i = 0; i < 4; i++) {
+      const [hx, hy] = frameCorners[i];
+      if (Math.hypot(event.clientX - hx, event.clientY - hy) > HANDLE_REACH) continue;
+      // Resize about the opposite corner of the objects themselves.
+      const box = boundsOfAll(base.filter((object) => selection.has(object.id))) as Box;
+      const opposite = corners(box)[(i + 2) % 4];
+      gesture = {
+        kind: "scale",
+        pointerId: event.pointerId,
+        before: snapshot(),
+        base,
+        anchorX: opposite[0],
+        anchorY: opposite[1],
+        startDistance: Math.max(1e-6, Math.hypot(cx - opposite[0], cy - opposite[1])),
+        moved: false,
+      };
+      redrawLive();
+      return;
+    }
+    const inside =
+      event.clientX >= frame.x0 && event.clientX <= frame.x1 && event.clientY >= frame.y0 && event.clientY <= frame.y1;
+    if (inside) {
+      gesture = { kind: "move", pointerId: event.pointerId, before: snapshot(), base, startX: cx, startY: cy, moved: false };
+      redrawLive();
+      return;
+    }
+  }
+
+  selection = new Set();
+  gesture = {
+    kind: "lasso",
+    pointerId: event.pointerId,
+    path: [cx, cy],
+    startX: event.clientX,
+    startY: event.clientY,
+    far: false,
+  };
+  redrawLive();
+}
+
 function onPointerDown(event: PointerEvent): void {
   toolbar.closePopovers();
   liveCanvas.setPointerCapture(event.pointerId);
@@ -410,20 +784,20 @@ function onPointerDown(event: PointerEvent): void {
   const penEraser = isPenEraser(event);
   if (!penEraser && event.button !== 0) return;
   fingers.clear();
+  if (!canChangeLayer()) return;
 
   if (penEraser || tool === "eraser") {
     const mode: EraserMode = penEraser ? "partial" : eraserMode;
-    gesture = {
-      kind: "erase",
-      pointerId: event.pointerId,
-      mode,
-      before: activeLayer().objects,
-      x: event.clientX,
-      y: event.clientY,
-    };
+    selection = new Set();
+    gesture = { kind: "erase", pointerId: event.pointerId, mode, before: snapshot(), x: event.clientX, y: event.clientY };
     eraserRing = { x: event.clientX, y: event.clientY, radius: ERASER_RADIUS[mode] };
     eraseAlong(event.clientX, event.clientY, event.clientX, event.clientY, mode);
     redraw();
+    return;
+  }
+
+  if (tool === "lasso") {
+    startLasso(event);
     return;
   }
 
@@ -470,6 +844,12 @@ function onFingerMove(event: PointerEvent): void {
   viewChanged();
 }
 
+/** Show the selected objects moved or resized from where they were when the drag began. */
+function transformSelection(base: BoardObject[], change: (object: BoardObject) => BoardObject): void {
+  setActiveObjects(base.map((object) => (selection.has(object.id) ? change(object) : object)));
+  redraw();
+}
+
 function onPointerMove(event: PointerEvent): void {
   if (event.pointerType === "touch") {
     onFingerMove(event);
@@ -493,23 +873,50 @@ function onPointerMove(event: PointerEvent): void {
   // The browser groups fast pen movement into one event. Use every sample.
   const coalesced = event.getCoalescedEvents?.() ?? [];
   const samples = coalesced.length > 0 ? coalesced : [event];
+  const [cx, cy] = view.toCanvas(event.clientX, event.clientY);
 
-  if (gesture.kind === "draw") {
-    for (const sample of samples) addPoint(gesture.stroke, sample, gesture.isPen);
-    redrawLive();
-  } else if (gesture.kind === "erase") {
-    for (const sample of samples) {
-      eraseAlong(gesture.x, gesture.y, sample.clientX, sample.clientY, gesture.mode);
-      gesture.x = sample.clientX;
-      gesture.y = sample.clientY;
+  switch (gesture.kind) {
+    case "draw":
+      for (const sample of samples) addPoint(gesture.stroke, sample, gesture.isPen);
+      redrawLive();
+      break;
+    case "erase":
+      for (const sample of samples) {
+        eraseAlong(gesture.x, gesture.y, sample.clientX, sample.clientY, gesture.mode);
+        gesture.x = sample.clientX;
+        gesture.y = sample.clientY;
+      }
+      eraserRing = { x: event.clientX, y: event.clientY, radius: ERASER_RADIUS[gesture.mode] };
+      redrawLive();
+      break;
+    case "pan":
+      view.panBy(event.clientX - gesture.x, event.clientY - gesture.y);
+      gesture.x = event.clientX;
+      gesture.y = event.clientY;
+      viewChanged();
+      break;
+    case "lasso":
+      for (const sample of samples) {
+        const [x, y] = view.toCanvas(sample.clientX, sample.clientY);
+        gesture.path.push(x, y);
+      }
+      if (Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY) > 6) gesture.far = true;
+      redrawLive();
+      break;
+    case "move": {
+      const dx = cx - gesture.startX;
+      const dy = cy - gesture.startY;
+      gesture.moved = true;
+      transformSelection(gesture.base, (object) => translateObject(object, dx, dy));
+      break;
     }
-    eraserRing = { x: event.clientX, y: event.clientY, radius: ERASER_RADIUS[gesture.mode] };
-    redrawLive();
-  } else {
-    view.panBy(event.clientX - gesture.x, event.clientY - gesture.y);
-    gesture.x = event.clientX;
-    gesture.y = event.clientY;
-    viewChanged();
+    case "scale": {
+      const { anchorX, anchorY } = gesture;
+      const factor = Math.max(0.05, Math.hypot(cx - anchorX, cy - anchorY) / gesture.startDistance);
+      gesture.moved = true;
+      transformSelection(gesture.base, (object) => scaleObject(object, anchorX, anchorY, factor));
+      break;
+    }
   }
 }
 
@@ -522,21 +929,48 @@ function onPointerUp(event: PointerEvent): void {
   const finished = gesture;
   gesture = null;
 
-  if (finished.kind === "draw") {
-    const layer = activeLayer();
-    const before = layer.objects;
-    layer.objects = [...before, finished.stroke];
-    // Ink the finished stroke onto the board and clear the live copy in one step.
-    applyView(boardCtx, view, dpr);
-    drawStroke(boardCtx, finished.stroke);
-    commit(before);
-    redrawLive();
-  } else if (finished.kind === "erase") {
-    if (activeLayer().objects !== finished.before) commit(finished.before);
-    if (tool !== "eraser") eraserRing = null;
-    redraw();
-  } else {
-    refreshToolbar();
+  switch (finished.kind) {
+    case "draw": {
+      const before = snapshot();
+      setActiveObjects([...activeLayer().objects, finished.stroke]);
+      const front = board.layers.filter((layer) => layer.visible).pop();
+      if (front?.id === activeLayer().id) {
+        // Ink the finished stroke onto the board and clear the live copy in one step.
+        applyView(boardCtx, view, dpr);
+        drawStroke(boardCtx, finished.stroke);
+        redrawLive();
+      } else {
+        // The stroke belongs under another layer, so the layers are drawn again in order.
+        redraw();
+      }
+      record(before);
+      break;
+    }
+    case "erase":
+      if (board.layers !== finished.before.layers) record(finished.before);
+      if (tool !== "eraser") eraserRing = null;
+      redraw();
+      break;
+    case "pan":
+      refreshToolbar();
+      break;
+    case "lasso": {
+      const objects = activeLayer().objects;
+      if (finished.far) {
+        selection = new Set(objects.filter((object) => lassoCatches(object, finished.path)).map((object) => object.id));
+      } else {
+        // A tap picks up the one thing under it.
+        const hit = objectAt(finished.path[0], finished.path[1]);
+        selection = new Set(hit ? [hit.id] : []);
+      }
+      redrawLive();
+      break;
+    }
+    case "move":
+    case "scale":
+      if (finished.moved) record(finished.before);
+      redraw();
+      break;
   }
 }
 
@@ -582,7 +1016,7 @@ window.addEventListener("keydown", (event) => {
     else if (key === "0") {
       view.zoomAt(width / 2, height / 2, 1 / view.zoom);
       viewChanged();
-    } else return;
+    } else return; // Ctrl+V is left alone so the paste event fires.
     event.preventDefault();
     return;
   }
@@ -591,16 +1025,26 @@ window.addEventListener("keydown", (event) => {
     spaceDown = true;
     event.preventDefault();
   } else if (key >= "1" && key <= "4") {
-    tool = "pen";
     activePen = Number(key) - 1;
     toolbar.closePopovers();
-    penSettingsChanged();
+    setTool("pen");
   } else if (key === "e") {
-    tool = "eraser";
     toolbar.closePopovers();
-    penSettingsChanged();
+    setTool("eraser");
+  } else if (key === "l") {
+    toolbar.closePopovers();
+    setTool("lasso");
+  } else if (key === "delete" || key === "backspace") {
+    if (selection.size > 0) {
+      deleteSelection();
+      event.preventDefault();
+    }
   } else if (key === "escape") {
     toolbar.closePopovers();
+    if (selection.size > 0) {
+      selection = new Set();
+      redrawLive();
+    }
   }
 });
 window.addEventListener("keyup", (event) => {
@@ -617,7 +1061,10 @@ void loadAutosave().then((autosave) => {
   // Do not replace anything drawn while the saved board was loading.
   if (!autosave || undoStack.length > 0 || gesture) return;
   board = autosave.board;
+  activeId = autosave.activeLayerId ?? board.layers[board.layers.length - 1].id;
+  activeId = activeLayer().id;
   view.set(autosave.view.x, autosave.view.y, autosave.view.zoom);
   refreshToolbar();
   redraw();
+  void loadPictures(autosave.pictures);
 });

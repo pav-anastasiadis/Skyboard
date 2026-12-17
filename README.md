@@ -6,16 +6,17 @@ This is the web version, built to try the features out. A native Rust version fo
 
 ## What works now
 
-This is the first slice: the canvas, the pens and the eraser.
-
 - **Endless canvas.** The pen draws. Fingers pan and pinch to zoom.
 - **Four pens** in the bottom menu. Each one remembers its own colour and thickness, and they stay the same on every board. Tap a pen to pick it, tap it again to change it.
 - **Pressure.** Pressing harder gives a thicker line.
 - **Two erasers.** The back of the pen rubs out part of a line, which splits it into shorter strokes. The eraser in the menu does the same, or removes a whole stroke with one touch. Tap the eraser again to switch.
-- **Undo and redo.**
-- **Boards are saved as strokes, not pixels.** Your work is kept in the browser as you go, and Save writes a `.board.json` file you can open again.
+- **Named layers.** The layer button in the bottom menu shows the layer you are writing on. Tap it and the list floats up: switch, add, rename, reorder, hide, lock and delete. Lock a picture's layer and you can write over it without moving it.
+- **Lasso.** Circle things on the current layer to pick them up, or tap one. Drag to move, drag a corner to resize, and Delete removes them. It never touches other layers.
+- **Pictures.** Paste a picture with Ctrl+V. It lands in the middle of the screen, selected, ready to move or resize.
+- **Undo and redo**, for layers as well as ink.
+- **Boards are saved as objects, not pixels.** Your work is kept in the browser as you go, and Save writes a `.board` file you can open again.
 
-Still to come: named layers, the lasso, pasted text and images, the rulers and the protractor.
+Still to come: text boxes, the rulers and the protractor.
 
 ## Run it
 
@@ -31,66 +32,88 @@ Then open http://localhost:5173 in Edge or Chrome.
 
 `npm install` is only needed for the TypeScript compiler. `npm start` itself has no dependencies.
 
-While working on the code, run `npm run watch` in a second terminal to rebuild on every change. `npm test` runs the eraser tests.
+While working on the code, run `npm run watch` in a second terminal to rebuild on every change. `npm test` runs the tests.
 
 ## Controls
 
 | Input | What it does |
 | --- | --- |
-| Pen tip | Draw, or erase when the eraser is selected |
+| Pen tip | Draw, erase or lasso, depending on the tool |
 | Pen back | Rub out part of a line |
 | One finger | Pan |
 | Two fingers | Pan and zoom |
-| Mouse | Draw. Middle button or Space + drag pans |
+| Mouse | Same as the pen tip. Middle button or Space + drag pans |
 | Scroll | Pan. Ctrl + scroll, or a touchpad pinch, zooms |
 | `1` to `4` | Pick a pen |
 | `E` | Eraser |
+| `L` | Lasso |
+| `Ctrl+V` | Paste a picture |
+| `Delete` | Delete what the lasso has picked up |
+| `Esc` | Let go of the selection |
 | `Ctrl+Z`, `Ctrl+Y` | Undo, redo |
 | `Ctrl+S`, `Ctrl+O` | Save, open a board file |
 | `Ctrl+0` | Back to 100% zoom |
 
 ## Board files
 
-A board is one JSON file. Everything on it is an object that sits on a layer.
+A `.board` file is a zip bundle. Any zip tool can open it.
+
+```
+untitled.board
+├── board.json
+└── images/
+    └── mj3k2a-1-x9f2.png
+```
+
+`board.json` lists the layers and everything on them:
 
 ```json
 {
   "format": "whiteboard-board",
-  "version": 1,
+  "version": 2,
   "layers": [
     {
       "id": "layer-id",
-      "name": "Layer 1",
+      "name": "Diagram",
+      "visible": true,
+      "locked": true,
       "objects": [
-        {
-          "type": "stroke",
-          "id": "stroke-id",
-          "color": "#1f5fd6",
-          "width": 3,
-          "points": [120.5, 80, 0.42, 121.75, 81.5, 0.47]
-        }
+        { "type": "image", "id": "image-id", "x": 40, "y": 60, "width": 320, "height": 200, "src": "images/mj3k2a-1-x9f2.png" }
+      ]
+    },
+    {
+      "id": "layer-id-2",
+      "name": "Notes",
+      "visible": true,
+      "locked": false,
+      "objects": [
+        { "type": "stroke", "id": "stroke-id", "color": "#1f5fd6", "width": 3, "points": [120.5, 80, 0.42, 121.75, 81.5, 0.47] }
       ]
     }
   ]
 }
 ```
 
-- `layers` are listed bottom first. There is one layer until the layers slice is built.
-- `points` is a flat list of `x, y, pressure` for each point. `x` and `y` are in canvas units, and one unit is one screen pixel at 100% zoom. Pressure runs from 0 to 1.
-- `width` is the pen thickness in canvas units at normal pressure (0.5).
+- `layers` are listed back to front, and so are the `objects` on each layer.
+- All positions and sizes are in canvas units. One unit is one screen pixel at 100% zoom.
+- A stroke's `points` is a flat list of `x, y, pressure` for each point. Pressure runs from 0 to 1. Its `width` is the pen thickness at normal pressure (0.5).
+- An image's `src` is the path of its picture file inside the bundle.
 
-When images arrive, a board becomes a zip bundle that holds this JSON with the image files beside it.
+Version 1 boards were a plain `.board.json` file with strokes only. They still open.
 
 ## Code
 
 ```
-index.html        the page and its styles
-serve.mjs         a small local file server
-src/main.ts       state, pen and touch input, undo, autosave
-src/toolbar.ts    the bottom menu and its pop-ups
-src/render.ts     drawing strokes and the canvas
-src/erase.ts      eraser geometry, with tests in test/
-src/store.ts      pen settings, autosave and board files
-src/view.ts       pan and zoom
-src/types.ts      the board file format
+index.html          the page and its styles
+serve.mjs           a small local file server
+src/main.ts         state, pen and touch input, layers, undo, autosave
+src/toolbar.ts      the bottom menu and its pop-ups
+src/render.ts       drawing strokes, pictures and the canvas
+src/erase.ts        eraser geometry
+src/transform.ts    moving and resizing, and what a lasso catches
+src/store.ts        pen settings, autosave and board files
+src/zip.ts          reading and writing the bundle
+src/view.ts         pan and zoom
+src/types.ts        the board file format
+test/               tests for the eraser, the lasso and the bundle
 ```
