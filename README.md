@@ -2,7 +2,7 @@
 
 A personal whiteboard for handwritten thinking notes, made for a pen on a Surface laptop.
 
-This is the web version, built to try the features out. A native Rust version follows once they have settled. The board file format is shared, so boards made here will open there.
+It is written in TypeScript and runs two ways: in a browser, to try features out, and as a Rust desktop application ([Tauri](https://tauri.app)) that shows the same page in its own window. Both read and write the same board files.
 
 ## What works now
 
@@ -39,6 +39,24 @@ Then open http://localhost:5173 in Edge or Chrome.
 `npm install` is only needed for the TypeScript compiler. `npm start` itself has no dependencies.
 
 While working on the code, run `npm run watch` in a second terminal to rebuild on every change. `npm test` runs the tests.
+
+## Run it as an app
+
+You also need [Rust](https://rustup.rs) and, on Windows, the Visual Studio Build Tools with "Desktop development with C++".
+
+```
+npm run tauri dev
+```
+
+opens the app window on the page `npm start` serves, so start that first. `npm run watch` updates the window too.
+
+```
+npm run tauri build
+```
+
+makes `src-tauri/target/release/whiteboard.exe` and an installer. `cargo test` in `src-tauri` runs the Rust tests.
+
+The app keeps its own autosave, apart from the browser's. Board files open in both.
 
 ## Controls
 
@@ -137,8 +155,13 @@ src/ruler-geometry.ts  where rulers are, what the pen snaps to, how they turn
 src/ruler-draw.ts   drawing the rulers and the protractor
 src/export.ts       the board as an SVG drawing
 src/store.ts        pen settings, autosave and board files
+src/files.ts        files on disk: one interface, picked by where the page runs
+src/files-browser.ts   ...through the browser's file pickers
+src/files-tauri.ts  ...through the Rust app
 src/zip.ts          reading and writing the bundle
 src/view.ts         pan and zoom
 src/types.ts        the board file format
-test/               tests for the eraser, the lasso, sticky notes, rulers, export and the bundle
+scripts/stage-web.mjs  gathers the page for the Rust app to embed
+src-tauri/          the Rust app: its window, file dialogs, reading and writing
+test/               tests for the eraser, the lasso, sticky notes, rulers, export, the bundle and files
 ```

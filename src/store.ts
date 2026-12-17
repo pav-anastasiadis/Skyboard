@@ -6,6 +6,8 @@
 import { BOARD_FORMAT, BOARD_VERSION } from "./types.js";
 import type { Board, BoardObject, EraserMode, Layer, PenSlot } from "./types.js";
 import { isZip, readZip, writeZip } from "./zip.js";
+import { fileGateway } from "./files.js";
+import type { FileFilter, FileKind } from "./files.js";
 import type { ZipInput } from "./zip.js";
 
 export interface PenSettings {
@@ -288,98 +290,47 @@ export async function savePictures(pictures: Pictures): Promise<void> {
 
 // ---- Board files -----------------------------------------------------------
 
-// The File System Access API lets Save write back to the same file. Chromium
-// browsers (Edge, Chrome) have it; elsewhere Save downloads a copy instead.
-interface FileHandle {
-  name: string;
-  getFile(): Promise<File>;
-  createWritable(): Promise<{ write(data: Blob): Promise<void>; close(): Promise<void> }>;
-}
-interface PickerWindow {
-  showSaveFilePicker?: (options: object) => Promise<FileHandle>;
-  showOpenFilePicker?: (options: object) => Promise<FileHandle[]>;
-}
-
-let currentFile: FileHandle | null = null;
+const BUNDLE_KIND: FileKind = { mimeType: "application/zip", extensions: [FILE_EXTENSION] };
+const BOARD_FILTER: FileFilter = { description: "Whiteboard board", kinds: [BUNDLE_KIND] };
+// Version 1 boards were plain JSON files.
+const OPEN_FILTER: FileFilter = {
+  description: "Whiteboard board",
+  kinds: [BUNDLE_KIND, { mimeType: "application/json", extensions: [".json"] }],
+};
 
 export function forgetCurrentFile(): void {
-  currentFile = null;
-}
-
-function isCancel(error: unknown): boolean {
-  return error instanceof DOMException && error.name === "AbortError";
+  fileGateway().forget();
 }
 
 /** Save the board. Resolves with the file name, or null when the person cancelled. */
 export async function saveBoardFile(board: Board, pictures: Pictures): Promise<string | null> {
-  const bundle = new Blob([(await packBoard(board, pictures)) as BlobPart], { type: "application/zip" });
-  const picker = window as unknown as PickerWindow;
-
-  if (picker.showSaveFilePicker) {
-    try {
-      if (!currentFile) {
-        currentFile = await picker.showSaveFilePicker({
-          suggestedName: "untitled" + FILE_EXTENSION,
-          types: [{ description: "Whiteboard board", accept: { "application/zip": [FILE_EXTENSION] } }],
-        });
-      }
-      const writable = await currentFile.createWritable();
-      await writable.write(bundle);
-      await writable.close();
-      return currentFile.name;
-    } catch (error) {
-      if (isCancel(error)) return null;
-      throw error;
-    }
-  }
-
-  const name = "untitled" + FILE_EXTENSION;
-  const url = URL.createObjectURL(bundle);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = name;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  return name;
+  return fileGateway().save({
+    data: await packBoard(board, pictures),
+    suggestedName: "untitled" + FILE_EXTENSION,
+    filter: BOARD_FILTER,
+    target: "current",
+  });
 }
 
 /** Ask for a board file and read it. Resolves with null when the person cancelled. */
 export async function openBoardFile(): Promise<{ board: Board; pictures: Pictures; name: string } | null> {
-  const picker = window as unknown as PickerWindow;
-  let file: File | null = null;
-  let handle: FileHandle | null = null;
+  const gateway = fileGateway();
+  const opened = await gateway.open(OPEN_FILTER);
 
-  if (picker.showOpenFilePicker) {
-    try {
-      [handle] = await picker.showOpenFilePicker({
-        types: [
-          {
-            description: "Whiteboard board",
-            accept: { "application/zip": [FILE_EXTENSION], "application/json": [".json"] },
-          },
-        ],
-      });
-      file = await handle.getFile();
-    } catch (error) {
-      if (isCancel(error)) return null;
-      throw error;
-    }
-  } else {
-    file = await new Promise<File | null>((resolve) => {
-      const input = document.createElement("input");
-      input.type = "file";
-      input.accept = FILE_EXTENSION + ",.json";
-      input.onchange = () => resolve(input.files?.[0] ?? null);
-      input.oncancel = () => resolve(null);
-      input.click();
-    });
+  if (!opened) {
+    return null;
   }
-  if (!file) return null;
 
-  const result = await unpackBoard(new Uint8Array(await file.arrayBuffer()));
+  const result = await unpackBoard(opened.data);
+
   // Save goes back to the same file only when it is already a bundle.
-  currentFile = handle && file.name.endsWith(FILE_EXTENSION) ? handle : null;
-  return { ...result, name: file.name };
+  if (opened.name.endsWith(FILE_EXTENSION)) {
+    opened.makeCurrent();
+  } else {
+    gateway.forget();
+  }
+
+  return { ...result, name: opened.name };
 }
 
 /** Save any file the app has made, such as an exported drawing. Resolves with its name, or null when cancelled. */
@@ -389,27 +340,10 @@ export async function saveFile(
   description: string,
   extension: string,
 ): Promise<string | null> {
-  const picker = window as unknown as PickerWindow;
-  if (picker.showSaveFilePicker) {
-    try {
-      const handle = await picker.showSaveFilePicker({
-        suggestedName,
-        types: [{ description, accept: { [content.type]: [extension] } }],
-      });
-      const writable = await handle.createWritable();
-      await writable.write(content);
-      await writable.close();
-      return handle.name;
-    } catch (error) {
-      if (isCancel(error)) return null;
-      throw error;
-    }
-  }
-  const url = URL.createObjectURL(content);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = suggestedName;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  return suggestedName;
+  return fileGateway().save({
+    data: new Uint8Array(await content.arrayBuffer()),
+    suggestedName,
+    filter: { description, kinds: [{ mimeType: content.type, extensions: [extension] }] },
+    target: "ask",
+  });
 }

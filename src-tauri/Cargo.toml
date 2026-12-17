@@ -1,0 +1,17 @@
+[package]
+name = "whiteboard"
+version = "0.1.0"
+description = "A personal whiteboard for handwritten thinking notes"
+edition = "2021"
+publish = false
+
+[lib]
+name = "whiteboard_lib"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
