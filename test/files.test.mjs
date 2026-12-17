@@ -5,7 +5,7 @@ import { browserGateway } from "../dist/files-browser.js";
 import { tauriGateway } from "../dist/files-tauri.js";
 
 const FILTER = {
-  description: "Whiteboard board",
+  description: "Skyboard board",
   kinds: [
     { mimeType: "application/zip", extensions: [".board"] },
     { mimeType: "application/json", extensions: [".json"] },
@@ -58,7 +58,7 @@ test("the dialog gets extensions without their dots", async () => {
 
   assert.deepEqual(shell.calls[0].args, {
     suggestedName: "untitled.board",
-    filter: { description: "Whiteboard board", extensions: ["board", "json"] },
+    filter: { description: "Skyboard board", extensions: ["board", "json"] },
   });
 });
 

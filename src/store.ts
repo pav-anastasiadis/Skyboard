@@ -134,7 +134,7 @@ function checkObject(object: BoardObject): void {
  */
 export function normalizeBoard(data: unknown): Board {
   const raw = data as { format?: unknown; version?: unknown; layers?: unknown };
-  if (!raw || raw.format !== BOARD_FORMAT) throw new Error("This file is not a whiteboard board.");
+  if (!raw || raw.format !== BOARD_FORMAT) throw new Error("This file is not a Skyboard board.");
   if (!isNumber(raw.version) || raw.version < 1) throw new Error("This board has no version.");
   if (raw.version > BOARD_VERSION) throw new Error("This board was saved by a newer version of the app.");
   if (!Array.isArray(raw.layers) || raw.layers.length === 0) throw new Error("The board has no layers.");
@@ -192,7 +192,7 @@ export async function unpackBoard(bytes: Uint8Array): Promise<{ board: Board; pi
   if (isZip(bytes)) {
     const files = await readZip(bytes);
     const entry = files.get(BOARD_ENTRY);
-    if (!entry) throw new Error("This file is not a whiteboard board.");
+    if (!entry) throw new Error("This file is not a Skyboard board.");
     text = new TextDecoder().decode(entry);
     for (const [path, data] of files) {
       if (path === BOARD_ENTRY) continue;
@@ -207,7 +207,7 @@ export async function unpackBoard(bytes: Uint8Array): Promise<{ board: Board; pi
   try {
     data = JSON.parse(text);
   } catch {
-    throw new Error("This file is not a whiteboard board.");
+    throw new Error("This file is not a Skyboard board.");
   }
   return { board: normalizeBoard(data), pictures };
 }
@@ -291,10 +291,10 @@ export async function savePictures(pictures: Pictures): Promise<void> {
 // ---- Board files -----------------------------------------------------------
 
 const BUNDLE_KIND: FileKind = { mimeType: "application/zip", extensions: [FILE_EXTENSION] };
-const BOARD_FILTER: FileFilter = { description: "Whiteboard board", kinds: [BUNDLE_KIND] };
+const BOARD_FILTER: FileFilter = { description: "Skyboard board", kinds: [BUNDLE_KIND] };
 // Version 1 boards were plain JSON files.
 const OPEN_FILTER: FileFilter = {
-  description: "Whiteboard board",
+  description: "Skyboard board",
   kinds: [BUNDLE_KIND, { mimeType: "application/json", extensions: [".json"] }],
 };
 

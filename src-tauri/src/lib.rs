@@ -13,5 +13,5 @@ pub fn run() {
             files::write_file,
         ])
         .run(tauri::generate_context!())
-        .expect("could not start Whiteboard");
+        .expect("could not start Skyboard");
 }

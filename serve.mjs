@@ -50,5 +50,5 @@ const server = createServer(async (request, response) => {
 });
 
 server.listen(port, "127.0.0.1", () => {
-  console.log(`Whiteboard is running at http://localhost:${port}`);
+  console.log(`Skyboard is running at http://localhost:${port}`);
 });

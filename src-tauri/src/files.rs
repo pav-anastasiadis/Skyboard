@@ -152,7 +152,7 @@ mod tests {
     use super::*;
 
     fn temp_file(name: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("whiteboard-test-{}-{name}", std::process::id()))
+        std::env::temp_dir().join(format!("skyboard-test-{}-{name}", std::process::id()))
     }
 
     #[test]

@@ -1,4 +1,4 @@
-# Whiteboard
+# Skyboard
 
 A personal whiteboard for handwritten thinking notes, made for a pen on a Surface laptop.
 
@@ -54,7 +54,7 @@ opens the app window on the page `npm start` serves, so start that first. `npm r
 npm run tauri build
 ```
 
-makes `src-tauri/target/release/whiteboard.exe` and an installer. `cargo test` in `src-tauri` runs the Rust tests.
+makes `src-tauri/target/release/skyboard.exe` and an installer. `cargo test` in `src-tauri` runs the Rust tests.
 
 The app keeps its own autosave, apart from the browser's. Board files open in both.
 

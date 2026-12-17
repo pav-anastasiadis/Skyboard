@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Whiteboard",
+  "productName": "Skyboard",
   "version": "0.1.0",
-  "identifier": "dev.pavanastasiadis.whiteboard",
+  "identifier": "dev.pavanastasiadis.skyboard",
   "build": {
     "devUrl": "http://localhost:5173",
     "beforeBuildCommand": "npm run build:web",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Whiteboard",
+        "title": "Skyboard",
         "width": 1280,
         "height": 800,
         "maximized": true

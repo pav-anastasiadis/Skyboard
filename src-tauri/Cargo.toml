@@ -1,12 +1,12 @@
 [package]
-name = "whiteboard"
+name = "skyboard"
 version = "0.1.0"
 description = "A personal whiteboard for handwritten thinking notes"
 edition = "2021"
 publish = false
 
 [lib]
-name = "whiteboard_lib"
+name = "skyboard_lib"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

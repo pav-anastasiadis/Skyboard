@@ -90,9 +90,9 @@ test("a plain JSON board from the first version still opens", async () => {
 });
 
 test("files that are not boards are refused with a clear message", async () => {
-  assert.throws(() => normalizeBoard({ format: "something-else" }), /not a whiteboard board/);
+  assert.throws(() => normalizeBoard({ format: "something-else" }), /not a Skyboard board/);
   assert.throws(() => normalizeBoard({ ...board, version: 99 }), /newer version/);
-  await assert.rejects(unpackBoard(text("hello")), /not a whiteboard board/);
+  await assert.rejects(unpackBoard(text("hello")), /not a Skyboard board/);
   assert.throws(
     () => normalizeBoard({ ...board, layers: [{ id: "l", name: "L", objects: [{ type: "stroke", id: "s", color: "#000", width: 3, points: [1, 2] }] }] }),
     /damaged stroke/,
