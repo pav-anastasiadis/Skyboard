@@ -1,5 +1,8 @@
+import { BLUEPRINT_INK, inkFor, newInfoPanel, paperFor, themeOf } from "./blueprint.js";
+import type { Theme } from "./blueprint.js";
 import { eraseCircle, hitsStroke } from "./erase.js";
 import { boardToSvg } from "./export.js";
+import { InfoPanelView } from "./info-panel.js";
 import {
   applyView,
   bounds,
@@ -39,6 +42,7 @@ import type {
   BoardObject,
   EraserMode,
   ImageObject,
+  InfoPanel,
   Layer,
   NoteChild,
   NoteObject,
@@ -114,10 +118,14 @@ const pictureSource = (src: string): CanvasImageSource | undefined => pictures.g
 interface Snapshot {
   layers: Layer[];
   activeId: string;
+  info: InfoPanel | undefined;
 }
 const undoStack: Snapshot[] = [];
 const redoStack: Snapshot[] = [];
-const snapshot = (): Snapshot => ({ layers: board.layers, activeId });
+const snapshot = (): Snapshot => ({ layers: board.layers, activeId, info: board.info });
+
+/** Lines drawn over the board, such as the lasso. Blue would be lost on a blueprint. */
+const selectColor = (): string => (themeOf(board) === "blueprint" ? BLUEPRINT_INK : SELECT_BLUE);
 
 /** The layer the pen writes on. */
 function activeLayer(): Layer {
@@ -292,7 +300,7 @@ function renderLive(): void {
 
   if (gesture?.kind === "draw") {
     applyView(liveCtx, view, dpr);
-    drawStroke(liveCtx, gesture.stroke);
+    drawStroke(liveCtx, gesture.stroke, themeOf(board));
   }
 
   if (gesture?.kind === "lasso" && gesture.path.length >= 4) {
@@ -306,7 +314,7 @@ function renderLive(): void {
     liveCtx.fill();
     liveCtx.setLineDash([6 / view.zoom, 5 / view.zoom]);
     liveCtx.lineWidth = 1.5 / view.zoom;
-    liveCtx.strokeStyle = SELECT_BLUE;
+    liveCtx.strokeStyle = selectColor();
     liveCtx.stroke();
     liveCtx.setLineDash([]);
   }
@@ -316,7 +324,7 @@ function renderLive(): void {
     liveCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     liveCtx.setLineDash([6, 4]);
     liveCtx.lineWidth = 1.5;
-    liveCtx.strokeStyle = SELECT_BLUE;
+    liveCtx.strokeStyle = selectColor();
     liveCtx.strokeRect(frame.x0, frame.y0, frame.x1 - frame.x0, frame.y1 - frame.y0);
     liveCtx.setLineDash([]);
     liveCtx.fillStyle = "#ffffff";
@@ -435,6 +443,15 @@ const toolbar = new Toolbar(document.getElementById("ui") as HTMLElement, {
   toggleLayerLocked(id) {
     changeLayers(board.layers.map((layer) => (layer.id === id ? { ...layer, locked: !layer.locked } : layer)));
   },
+  toggleInfoPanel() {
+    const info = board.info ?? { ...newInfoPanel(today()), visible: false };
+    changeInfo({ ...info, visible: !info.visible });
+  },
+  setInfoCorner(corner) {
+    if (board.info) {
+      changeInfo({ ...board.info, corner });
+    }
+  },
   undo,
   redo,
   resetZoom() {
@@ -444,11 +461,11 @@ const toolbar = new Toolbar(document.getElementById("ui") as HTMLElement, {
   newBoard() {
     // Clearing is one undo step, so a slip is easy to take back.
     forgetCurrentFile();
-    const empty = board.layers.length === 1 && board.layers[0].objects.length === 0;
+    const empty = board.layers.length === 1 && board.layers[0].objects.length === 0 && !board.info;
     if (!empty) {
       const fresh = newLayer("Layer 1");
       activeIdAfterChange = fresh.id;
-      changeLayers([fresh]);
+      changeLayers([fresh], undefined);
     }
     showToast("New board");
   },
@@ -460,8 +477,25 @@ const toolbar = new Toolbar(document.getElementById("ui") as HTMLElement, {
   },
 });
 
+const infoPanel = new InfoPanelView(document.getElementById("info-panel") as HTMLElement, { change: changeInfo });
+
+/** Today as 2026-12-17, in local time. */
+function today(): string {
+  const now = new Date();
+  const two = (value: number): string => String(value).padStart(2, "0");
+
+  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+}
+
 function refreshToolbar(): void {
+  const theme = themeOf(board);
+  // The title block belongs to the blueprint: off a blueprint it is kept but not shown.
+  infoPanel.update(theme === "blueprint" && board.info?.visible ? board.info : null);
+
   toolbar.update({
+    theme,
+    infoVisible: board.info?.visible === true,
+    infoCorner: board.info?.corner ?? null,
     pens,
     activePen,
     highlighter,
@@ -588,10 +622,11 @@ function record(before: Snapshot): void {
 /** Set by a change that also moves the active layer, such as adding one. */
 let activeIdAfterChange: string | null = null;
 
-/** Replace the layer list as one undo step. */
-function changeLayers(layers: Layer[]): void {
+/** Replace the layer list as one undo step. A new board passes a new title block too. */
+function changeLayers(layers: Layer[], info: InfoPanel | undefined = board.info): void {
   const before = snapshot();
   board.layers = layers;
+  board.info = info;
   if (activeIdAfterChange) activeId = activeIdAfterChange;
   activeIdAfterChange = null;
   activeId = activeLayer().id;
@@ -600,9 +635,17 @@ function changeLayers(layers: Layer[]): void {
   redraw();
 }
 
+/** Replace the title block as one undo step. */
+function changeInfo(info: InfoPanel): void {
+  const before = snapshot();
+  board.info = info;
+  record(before);
+}
+
 function restore(state: Snapshot): void {
   cancelText();
   board.layers = state.layers;
+  board.info = state.info;
   activeId = state.activeId;
   activeId = activeLayer().id;
   selection = new Set();
@@ -884,6 +927,9 @@ function noteMargin(note: NoteObject): number {
   return note.width * 0.06;
 }
 
+/** A text box on a sticky note is on the note's paper, not the blueprint's. */
+let editorTheme: Theme = "paper";
+
 function placeTextEditor(): void {
   if (!editing) return;
   const draft = editing.draft;
@@ -891,7 +937,7 @@ function placeTextEditor(): void {
   textEditor.style.top = (draft.y - view.y) * view.zoom + "px";
   textEditor.style.width = draft.width * view.zoom + "px";
   textEditor.style.fontSize = draft.size * view.zoom + "px";
-  textEditor.style.color = draft.color;
+  textEditor.style.color = inkFor(draft.color, editorTheme);
   textEditor.style.height = "auto";
   textEditor.style.height = textEditor.scrollHeight + "px";
 }
@@ -904,7 +950,8 @@ function openTextEditor(next: Editing, fromKeyboard = false): void {
   editing = next;
   selection = new Set();
   textEditor.value = next.draft.text;
-  textEditor.style.background = behind?.type === "note" ? behind.color : PAPER;
+  editorTheme = behind?.type === "note" ? "paper" : themeOf(board);
+  textEditor.style.background = behind?.type === "note" ? behind.color : paperFor(editorTheme, PAPER);
   textEditor.hidden = false;
   placeTextEditor();
   redrawLive();
@@ -1811,7 +1858,7 @@ function onPointerUp(event: PointerEvent): void {
       if (front?.id === activeLayer().id && !hadNotes) {
         // Ink the finished stroke onto the board and clear the live copy in one step.
         applyView(boardCtx, view, dpr);
-        drawStroke(boardCtx, finished.stroke);
+        drawStroke(boardCtx, finished.stroke, themeOf(board));
         redrawLive();
       } else {
         // The stroke belongs under another layer or a sticky note, so everything is drawn again in order.

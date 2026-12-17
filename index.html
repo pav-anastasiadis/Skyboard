@@ -235,6 +235,50 @@
   }
   #move-to-layer { max-width: 170px; }
 
+  .text-button.on { border-color: var(--accent); background: var(--accent-soft); }
+  .corners { display: flex; gap: 2px; }
+
+  /* A blueprint's title block. Its size and colours are set in code, to match the exported drawing. */
+  #info-panel { position: fixed; border: 1.5px solid currentColor; font-size: 13px; line-height: 1.2; }
+  #info-panel.top-left { top: calc(16px + env(safe-area-inset-top, 0px)); left: 16px; }
+  #info-panel.top-right { top: calc(16px + env(safe-area-inset-top, 0px)); right: 16px; }
+  /* The bottom corners sit above the menu, which can be as wide as the window. */
+  #info-panel.bottom-left { bottom: calc(100px + env(safe-area-inset-bottom, 0px)); left: 16px; }
+  #info-panel.bottom-right { bottom: calc(100px + env(safe-area-inset-bottom, 0px)); right: 16px; }
+  .info-cells { display: grid; grid-template-columns: 1fr 1fr; }
+  .info-cell {
+    position: relative;
+    min-width: 0;
+    padding: 0 8px;
+    display: grid;
+    align-content: center;
+    gap: 2px;
+    box-shadow: 0 0 0 0.5px currentColor;
+  }
+  .info-cell.wide { grid-column: span 2; }
+  .info-cell input {
+    width: 100%;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 2px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    outline: none;
+    text-overflow: ellipsis;
+  }
+  .info-cell input:focus { background: rgba(255, 255, 255, 0.16); }
+  .info-cell .info-label { font-size: 10px; opacity: 0.7; }
+  .info-cell input::placeholder { color: inherit; opacity: 0.45; }
+  .info-remove, .info-add { border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+  .info-remove { position: absolute; top: 1px; right: 1px; width: 18px; height: 18px; padding: 0; line-height: 1; visibility: hidden; }
+  .info-cell:hover .info-remove, .info-cell:focus-within .info-remove { visibility: visible; }
+  .info-add { display: none; width: 100%; height: 28px; border-top: 1px solid currentColor; }
+  #info-panel:hover .info-add, #info-panel:focus-within .info-add { display: block; }
+  .info-remove:hover, .info-add:hover { background: rgba(255, 255, 255, 0.16); }
+  .info-remove:focus-visible, .info-add:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+
   #toast {
     position: fixed;
     left: 50%;
@@ -255,6 +299,7 @@
 <canvas id="live" aria-label="Skyboard canvas. Draw with a pen or mouse, pan and zoom with your fingers."></canvas>
 <div id="selection-actions" hidden><div id="note-colors" role="group" aria-label="Note colour" hidden></div><select id="move-to-layer" class="text-button" aria-label="Move to another layer" hidden></select><button id="delete-selection" class="text-button danger" type="button">Delete</button></div>
 <textarea id="text-editor" aria-label="Text box" spellcheck="false" hidden></textarea>
+<div id="info-panel" role="group" aria-label="Info panel" hidden></div>
 <div id="ui"></div>
 <div id="toast" role="status" hidden></div>
 <noscript>This app needs JavaScript.</noscript>

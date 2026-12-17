@@ -1,8 +1,10 @@
 // The bottom menu: four pens, the eraser, the lasso, layers, undo and redo,
 // zoom, and board files.
 
+import { CORNERS, inkFor } from "./blueprint.js";
+import type { Theme } from "./blueprint.js";
 import type { RulerKind } from "./ruler-geometry.js";
-import type { EraserMode, PenSlot, Tool } from "./types.js";
+import type { Corner, EraserMode, PenSlot, Tool } from "./types.js";
 
 export interface LayerInfo {
   id: string;
@@ -23,6 +25,11 @@ export interface ToolbarState {
   /** Which drawing aids are out on the board. */
   rulers: Record<RulerKind, boolean>;
   zoom: number;
+  /** On a blueprint the layers pop-up also holds the title block's controls. */
+  theme: Theme;
+  infoVisible: boolean;
+  /** Null until the title block has been switched on once. */
+  infoCorner: Corner | null;
   canUndo: boolean;
   canRedo: boolean;
 }
@@ -46,6 +53,8 @@ export interface ToolbarActions {
   moveLayer(id: string, direction: 1 | -1): void;
   toggleLayerVisible(id: string): void;
   toggleLayerLocked(id: string): void;
+  toggleInfoPanel(): void;
+  setInfoCorner(corner: Corner): void;
   undo(): void;
   redo(): void;
   resetZoom(): void;
@@ -88,6 +97,24 @@ const PATHS = {
   up: '<path d="m6 15 6-6 6 6"/>',
   down: '<path d="m6 9 6 6 6-6"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+};
+
+/** A square with one corner filled in, for picking the title block's corner. */
+function cornerIcon(corner: Corner): string {
+  const x = corner.endsWith("left") ? 4 : 12;
+  const y = corner.startsWith("top") ? 4 : 12;
+
+  return icon(
+    `<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="${x}" y="${y}" width="8" height="8" fill="currentColor" stroke="none"/>`,
+    18,
+  );
+}
+
+const CORNER_NAMES: Record<Corner, string> = {
+  "top-left": "top left",
+  "top-right": "top right",
+  "bottom-left": "bottom left",
+  "bottom-right": "bottom right",
 };
 
 function make<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text = ""): HTMLElementTagNameMap[K] {
@@ -224,7 +251,7 @@ export class Toolbar {
       const size = Math.round(8 + ((pen.width - MIN_PEN_WIDTH) / (MAX_PEN_WIDTH - MIN_PEN_WIDTH)) * 20);
       this.penDots[i].style.width = size + "px";
       this.penDots[i].style.height = size + "px";
-      this.penDots[i].style.background = pen.color;
+      this.penDots[i].style.background = inkFor(pen.color, state.theme);
       button.classList.toggle("active", active);
       button.setAttribute("aria-pressed", String(active));
       const label = `Pen ${i + 1} (${i + 1})` + (active ? ". Click again to change it." : "");
@@ -599,10 +626,44 @@ export class Toolbar {
 
     const scroll = list.scrollTop;
     this.popover.classList.add("wide");
-    this.popover.replaceChildren(header, list, footer);
+    this.popover.replaceChildren(header, list, ...this.blueprintRow(state), footer);
     list.scrollTop = scroll;
     this.open = "layers";
     this.place(this.layerButton);
+  }
+
+  /** The title block's switch and corner picker. Nothing at all off a blueprint, so the easter egg stays hidden. */
+  private blueprintRow(state: ToolbarState): HTMLElement[] {
+    if (state.theme !== "blueprint") {
+      return [];
+    }
+
+    const row = make("div", "popover-footer blueprint-row");
+    const toggle = make("button", "text-button" + (state.infoVisible ? " on" : ""), "Info panel");
+    toggle.type = "button";
+    toggle.title = state.infoVisible ? "Hide the info panel" : "Show an info panel in a corner of the board";
+    toggle.setAttribute("aria-pressed", String(state.infoVisible));
+    toggle.addEventListener("click", () => this.actions.toggleInfoPanel());
+    row.append(toggle);
+
+    if (!state.infoVisible) {
+      return [row];
+    }
+
+    const corners = make("div", "corners");
+    corners.setAttribute("role", "group");
+    corners.setAttribute("aria-label", "Info panel corner");
+    for (const corner of CORNERS) {
+      const chosen = corner === state.infoCorner;
+      const button = iconButton("mini" + (chosen ? " on" : ""), cornerIcon(corner), `Put it ${CORNER_NAMES[corner]}`, () =>
+        this.actions.setInfoCorner(corner),
+      );
+      button.setAttribute("aria-pressed", String(chosen));
+      corners.append(button);
+    }
+    row.append(corners);
+
+    return [row];
   }
 
   /** Float the pop-up just above the menu, centred on the button that opened it. */

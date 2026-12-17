@@ -75,11 +75,28 @@ export interface Layer {
   objects: BoardObject[];
 }
 
+export type Corner = "top-left" | "top-right" | "bottom-left" | "bottom-right";
+
+export interface InfoRow {
+  label: string;
+  value: string;
+}
+
+/** The title block of a blueprint: a few label and value rows in one corner of the screen. */
+export interface InfoPanel {
+  visible: boolean;
+  corner: Corner;
+  /** The first row is the title and runs the full width. */
+  rows: InfoRow[];
+}
+
 export interface Board {
   format: "whiteboard-board";
   version: 4;
   /** Bottom layer first. */
   layers: Layer[];
+  /** Only shown in blueprint mode. Boards saved before it existed have none. */
+  info?: InfoPanel;
 }
 
 export interface PenSlot {
