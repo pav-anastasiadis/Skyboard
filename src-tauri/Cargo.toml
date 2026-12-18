@@ -1,6 +1,6 @@
 [package]
 name = "skyboard"
-version = "0.1.0"
+version = "0.2.0"
 description = "A personal whiteboard for handwritten thinking notes"
 edition = "2021"
 publish = false

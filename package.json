@@ -1,6 +1,6 @@
 {
   "name": "skyboard",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A personal whiteboard for handwritten thinking notes: endless canvas, pens, eraser.",
   "private": true,
   "type": "module",
