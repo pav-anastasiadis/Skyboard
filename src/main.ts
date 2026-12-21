@@ -34,6 +34,8 @@ import { drawReadout, drawRulers } from "./ruler-draw.js";
 import { contains, findSnap, handlesOf, positionOnEdge, rotateAbout, snapToEdge, UNITS_PER_CM } from "./ruler-geometry.js";
 import type { Edge, Ruler, RulerKind } from "./ruler-geometry.js";
 import { splitByRect } from "./split.js";
+import { continueList, INDENT, indentLines, outdentLines } from "./text-edit.js";
+import type { TextEdit } from "./text-edit.js";
 import { Toolbar } from "./toolbar.js";
 import { lassoCatches, scaleObject, translateObject } from "./transform.js";
 import { newBoard, newId, newLayer } from "./types.js";
@@ -873,7 +875,7 @@ function addNote(): void {
 }
 
 function cleanText(value: string): string {
-  return value.replace(/\r\n?/g, "\n").replace(/\t/g, "    ").slice(0, TEXT_MAX_LENGTH);
+  return value.replace(/\r\n?/g, "\n").replace(/\t/g, INDENT).slice(0, TEXT_MAX_LENGTH);
 }
 
 /** Shrink a text box to its longest line, so its frame hugs the text. */
@@ -1083,7 +1085,46 @@ function commitText(): void {
 
 textEditor.addEventListener("input", placeTextEditor);
 textEditor.addEventListener("blur", commitText);
+/** Make an edit as if it were typed, so the field's own undo takes it back. */
+function typeEdit(edit: TextEdit): void {
+  textEditor.setSelectionRange(edit.from, edit.to);
+  if (edit.insert === "") {
+    document.execCommand("delete");
+  } else {
+    document.execCommand("insertText", false, edit.insert);
+  }
+  textEditor.setSelectionRange(edit.selectStart, edit.selectEnd);
+}
+
+/** What Tab or Enter does in the field, or null when the key is left to the browser. */
+function keyEdit(event: KeyboardEvent): TextEdit | null {
+  if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) {
+    return null;
+  }
+
+  const { value, selectionStart: start, selectionEnd: end } = textEditor;
+  if (event.key === "Tab") {
+    return event.shiftKey ? outdentLines(value, start, end) : indentLines(value, start, end);
+  }
+  if (event.key === "Enter" && !event.shiftKey && start === end) {
+    return continueList(value, start);
+  }
+  return null;
+}
+
 textEditor.addEventListener("keydown", (event) => {
+  // Tab would move on to the toolbar, which closes the box. It indents instead.
+  if (event.key === "Tab") {
+    event.preventDefault();
+  }
+
+  const edit = keyEdit(event);
+  if (edit) {
+    event.preventDefault();
+    typeEdit(edit);
+    return;
+  }
+
   // Esc drops what was typed. Ctrl+Enter keeps it, as leaving the field does.
   if (event.key === "Escape") {
     cancelText();
