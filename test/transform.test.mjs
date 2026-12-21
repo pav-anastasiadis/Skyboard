@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { lassoCatches, pointInPolygon, scaleObject, translateObject } from "../dist/transform.js";
+import {
+  lassoCatches,
+  pointInPolygon,
+  resizeText,
+  MIN_WRAP_EMS,
+  scaleObject,
+  setWrapWidth,
+  TEXT_SIZE_MAX,
+  TEXT_SIZE_MIN,
+  translateObject,
+} from "../dist/transform.js";
 
 const square = [0, 0, 100, 0, 100, 100, 0, 100];
 const stroke = (points) => ({ type: "stroke", id: "s", color: "#000", width: 4, points });
@@ -85,4 +95,34 @@ test("resizing a text box scales its wrap width and font size together", () => {
   const text = { type: "text", id: "t", x: 10, y: 10, width: 200, size: 18, color: "#000", text: "hello" };
   const scaled = scaleObject(text, 10, 10, 2);
   assert.deepEqual([scaled.x, scaled.y, scaled.width, scaled.size], [10, 10, 400, 36]);
+});
+
+const words = { type: "text", id: "t", x: 10, y: 10, width: 200, size: 20, color: "#000", text: "hello" };
+
+test("stepping the font size keeps the box where it is and as wide as it was", () => {
+  const bigger = resizeText(words, 1.5);
+  assert.deepEqual([bigger.x, bigger.y, bigger.width, bigger.size], [10, 10, 200, 30]);
+});
+
+test("the font size stops at its limits", () => {
+  assert.equal(resizeText(words, 1e6).size, TEXT_SIZE_MAX);
+  assert.equal(resizeText(words, 1e-6).size, TEXT_SIZE_MIN);
+});
+
+test("dragging a text box's right side changes its wrap width only", () => {
+  const wider = setWrapWidth(words, "right", 310);
+  assert.deepEqual([wider.x, wider.y, wider.width, wider.size], [10, 10, 300, 20]);
+});
+
+test("dragging a text box's left side keeps its right side in place", () => {
+  const narrower = setWrapWidth(words, "left", 110);
+  assert.deepEqual([narrower.x, narrower.width], [110, 100]);
+  assert.equal(narrower.x + narrower.width, words.x + words.width);
+});
+
+test("a text box cannot be made narrower than a couple of letters", () => {
+  const floor = MIN_WRAP_EMS * words.size;
+  assert.equal(setWrapWidth(words, "right", -500).width, floor);
+  const fromLeft = setWrapWidth(words, "left", 5000);
+  assert.deepEqual([fromLeft.x, fromLeft.width], [210 - floor, floor]);
 });

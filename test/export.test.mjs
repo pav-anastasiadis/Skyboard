@@ -67,3 +67,61 @@ test("names that could break the file are escaped", () => {
   const svg = boardToSvg(board(layer([line], { name: 'A & "B" <c>' })), new Map());
   assert.ok(svg.includes('data-layer="A &amp; &quot;B&quot; &lt;c&gt;"'));
 });
+
+// ---- Blueprint mode ----
+
+const ink = { ...line, color: "#1b1f23" };
+const blueprint = (objects, info) => ({ ...board(layer(objects, { name: "Blue Print" })), info });
+const titleBlock = (corner) => ({
+  visible: true,
+  corner,
+  rows: [
+    { label: "Title", value: "Shed <1>" },
+    { label: "Scale", value: "1 : 50" },
+    { label: "Rev", value: "A" },
+  ],
+});
+
+test("a blueprint exports on blue paper with its black ink shown white", () => {
+  const svg = boardToSvg(blueprint([ink, { ...line, id: "r", color: "#d62839" }]), new Map());
+  assert.ok(svg.includes('fill="#1f4e8c"'));
+  assert.ok(svg.includes('stroke="#ffffff"'));
+  assert.ok(svg.includes('stroke="#d62839"'));
+  assert.ok(!svg.includes("#1b1f23"));
+});
+
+test("ink on a sticky note stays dark on a blueprint", () => {
+  const note = { type: "note", id: "n", x: 0, y: 0, width: 200, height: 200, color: "#fff3a6", objects: [ink] };
+  const svg = boardToSvg(blueprint([note]), new Map());
+  assert.ok(svg.includes('stroke="#1b1f23"'));
+});
+
+test("a hidden blueprint layer leaves the export on plain paper", () => {
+  const hidden = board(layer([ink]), layer([], { id: "b", name: "Blueprint", visible: false }));
+  const svg = boardToSvg({ ...hidden, info: titleBlock("top-left") }, new Map());
+  assert.ok(svg.includes('fill="#fdfdfb"'));
+  assert.ok(svg.includes('stroke="#1b1f23"'));
+  assert.ok(!svg.includes("data-info"));
+});
+
+test("the title block sits in its corner, in a strip of its own under the drawing", () => {
+  const wide = { ...ink, points: [100, 100, 0.5, 200, 100, 0.5, 500, 150, 0.5] };
+  const svg = boardToSvg(blueprint([wide], titleBlock("bottom-right")), new Map());
+  // The drawing ends at x 503.3 and y 153.3. The block is 240 wide: two lines of 40, after a margin of 24.
+  assert.ok(svg.includes('<g data-info="title-block" transform="translate(263.3 177.3)"'));
+  assert.match(svg, /viewBox="72.7 72.7 454.6 208.6"/);
+  assert.ok(svg.includes("Shed &lt;1&gt;"));
+});
+
+test("a title block on top goes above the drawing, and a narrow drawing is widened to fit it", () => {
+  const dot = { ...ink, points: [0, 0, 0.5] };
+  const svg = boardToSvg(blueprint([dot], titleBlock("top-left")), new Map());
+  // The dot's box is -3.3..3.3. The block is 80 high, a margin of 24 above it.
+  assert.ok(svg.includes('transform="translate(-3.3 -107.3)"'));
+  assert.match(svg, /width="288" height="158.6"/);
+});
+
+test("a title block that is switched off is left out", () => {
+  const svg = boardToSvg(blueprint([ink], { ...titleBlock("top-left"), visible: false }), new Map());
+  assert.ok(!svg.includes("data-info"));
+});

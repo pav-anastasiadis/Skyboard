@@ -3,8 +3,9 @@
 //  - the board being worked on in IndexedDB, so a reload loses nothing
 //  - board files on disk, one bundle per board
 
+import { CORNERS, MAX_INFO_ROWS, MAX_INFO_TEXT } from "./blueprint.js";
 import { BOARD_FORMAT, BOARD_VERSION } from "./types.js";
-import type { Board, BoardObject, EraserMode, Layer, PenSlot } from "./types.js";
+import type { Board, BoardObject, Corner, EraserMode, InfoPanel, InfoRow, Layer, PenSlot } from "./types.js";
 import { isZip, readZip, writeZip } from "./zip.js";
 import { fileGateway } from "./files.js";
 import type { FileFilter, FileKind } from "./files.js";
@@ -129,11 +130,34 @@ function checkObject(object: BoardObject): void {
 }
 
 /**
+ * The board's title block, cut down to what the app can show. It is an extra,
+ * so a damaged one is dropped instead of stopping the board from opening.
+ */
+function normalizeInfo(data: unknown): InfoPanel | undefined {
+  const raw = data as Partial<InfoPanel> | null;
+
+  if (!raw || typeof raw !== "object" || !Array.isArray(raw.rows) || !CORNERS.includes(raw.corner as Corner)) {
+    return undefined;
+  }
+
+  const rows: InfoRow[] = [];
+  for (const row of raw.rows.slice(0, MAX_INFO_ROWS) as Partial<InfoRow>[]) {
+    if (!row || typeof row.label !== "string" || typeof row.value !== "string") {
+      return undefined;
+    }
+
+    rows.push({ label: row.label.slice(0, MAX_INFO_TEXT), value: row.value.slice(0, MAX_INFO_TEXT) });
+  }
+
+  return { visible: raw.visible === true, corner: raw.corner as Corner, rows };
+}
+
+/**
  * Check that `data` is a board this version can open and bring it up to the
  * current version. Throws with a readable message when it is not.
  */
 export function normalizeBoard(data: unknown): Board {
-  const raw = data as { format?: unknown; version?: unknown; layers?: unknown };
+  const raw = data as { format?: unknown; version?: unknown; layers?: unknown; info?: unknown };
   if (!raw || raw.format !== BOARD_FORMAT) throw new Error("This file is not a Skyboard board.");
   if (!isNumber(raw.version) || raw.version < 1) throw new Error("This board has no version.");
   if (raw.version > BOARD_VERSION) throw new Error("This board was saved by a newer version of the app.");
@@ -154,7 +178,14 @@ export function normalizeBoard(data: unknown): Board {
       objects: layer.objects,
     });
   }
-  return { format: BOARD_FORMAT, version: BOARD_VERSION, layers };
+
+  const board: Board = { format: BOARD_FORMAT, version: BOARD_VERSION, layers };
+  const info = normalizeInfo(raw.info);
+  if (info) {
+    board.info = info;
+  }
+
+  return board;
 }
 
 /** The picture paths a board uses. */

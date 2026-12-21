@@ -1,9 +1,15 @@
+import { inkFor, paperFor, themeOf } from "./blueprint.js";
+import type { Theme } from "./blueprint.js";
 import type { Board, BoardObject, ImageObject, NoteObject, Stroke, TextObject } from "./types.js";
 import type { View } from "./view.js";
 
 export const PAPER = "#fdfdfb";
 const GRID_DOT = "#d3d6dc";
 const GRID_SPACING = 32;
+const BLUEPRINT_LINE = "rgba(255, 255, 255, 0.14)";
+const BLUEPRINT_MAIN_LINE = "rgba(255, 255, 255, 0.38)";
+/** On a blueprint every fifth grid line is a main line. */
+const MAIN_LINE_EVERY = 5;
 
 /** Looks up the decoded picture for an image object's `src`, if it has loaded. */
 export type PictureSource = (src: string) => CanvasImageSource | undefined;
@@ -128,10 +134,11 @@ export function boundsOfAll(objects: Iterable<BoardObject>): Box | null {
  * consecutive points with each point as a curve control, which keeps
  * handwriting smooth, and its width follows the pressure at each point.
  */
-export function drawStroke(ctx: CanvasRenderingContext2D, stroke: Stroke): void {
+export function drawStroke(ctx: CanvasRenderingContext2D, stroke: Stroke, theme: Theme): void {
   const p = stroke.points;
   const n = p.length / 3;
   if (n === 0) return;
+  const color = inkFor(stroke.color, theme);
 
   if (stroke.highlight) {
     drawHighlight(ctx, stroke);
@@ -139,14 +146,14 @@ export function drawStroke(ctx: CanvasRenderingContext2D, stroke: Stroke): void 
   }
 
   if (n === 1) {
-    ctx.fillStyle = stroke.color;
+    ctx.fillStyle = color;
     ctx.beginPath();
     ctx.arc(p[0], p[1], widthAt(stroke.width, p[2]) / 2, 0, Math.PI * 2);
     ctx.fill();
     return;
   }
 
-  ctx.strokeStyle = stroke.color;
+  ctx.strokeStyle = color;
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
 
@@ -232,11 +239,11 @@ function drawImage(ctx: CanvasRenderingContext2D, image: ImageObject, pictures: 
   ctx.strokeRect(image.x, image.y, image.width, image.height);
 }
 
-function drawText(ctx: CanvasRenderingContext2D, text: TextObject): void {
+function drawText(ctx: CanvasRenderingContext2D, text: TextObject, theme: Theme): void {
   const { lines } = layoutText(text);
   ctx.font = `${text.size}px ${TEXT_FONT}`;
   ctx.textBaseline = "middle";
-  ctx.fillStyle = text.color;
+  ctx.fillStyle = inkFor(text.color, theme);
   const step = text.size * LINE_HEIGHT;
   for (let i = 0; i < lines.length; i++) ctx.fillText(lines[i], text.x, text.y + step * (i + 0.5));
 }
@@ -255,20 +262,26 @@ function drawNote(ctx: CanvasRenderingContext2D, note: NoteObject, pictures: Pic
   ctx.rect(note.x, note.y, note.width, note.height);
   ctx.clip();
   ctx.translate(note.x, note.y);
-  for (const child of note.objects) drawObject(ctx, child, pictures);
+  // A note keeps its own paper on a blueprint, so its ink stays as it is.
+  for (const child of note.objects) drawObject(ctx, child, pictures, "paper");
   ctx.restore();
 }
 
-export function drawObject(ctx: CanvasRenderingContext2D, object: BoardObject, pictures: PictureSource): void {
+export function drawObject(
+  ctx: CanvasRenderingContext2D,
+  object: BoardObject,
+  pictures: PictureSource,
+  theme: Theme,
+): void {
   switch (object.type) {
     case "stroke":
-      drawStroke(ctx, object);
+      drawStroke(ctx, object, theme);
       break;
     case "image":
       drawImage(ctx, object, pictures);
       break;
     case "text":
-      drawText(ctx, object);
+      drawText(ctx, object, theme);
       break;
     case "note":
       drawNote(ctx, object, pictures);
@@ -288,12 +301,53 @@ export function applyView(ctx: CanvasRenderingContext2D, view: View, dpr: number
   ctx.setTransform(s, 0, 0, s, -view.x * s, -view.y * s);
 }
 
-function drawGrid(ctx: CanvasRenderingContext2D, view: View, width: number, height: number, dpr: number): void {
+/** A blueprint's grid: thin white lines, with every fifth one stronger. */
+function drawGridLines(
+  ctx: CanvasRenderingContext2D,
+  view: View,
+  width: number,
+  height: number,
+  spacing: number,
+): void {
+  const firstColumn = Math.floor(view.x / spacing);
+  const firstRow = Math.floor(view.y / spacing);
+  const endX = view.x + width / view.zoom;
+  const endY = view.y + height / view.zoom;
+  const styleOf = (index: number): string => (index % MAIN_LINE_EVERY === 0 ? BLUEPRINT_MAIN_LINE : BLUEPRINT_LINE);
+
+  for (let column = firstColumn; column * spacing <= endX; column++) {
+    // Half a pixel in, so a one pixel line fills one row of pixels and stays crisp.
+    const sx = Math.round((column * spacing - view.x) * view.zoom) + 0.5;
+    ctx.fillStyle = styleOf(column);
+    ctx.fillRect(sx - 0.5, 0, 1, height);
+  }
+
+  for (let row = firstRow; row * spacing <= endY; row++) {
+    const sy = Math.round((row * spacing - view.y) * view.zoom) + 0.5;
+    ctx.fillStyle = styleOf(row);
+    ctx.fillRect(0, sy - 0.5, width, 1);
+  }
+}
+
+function drawGrid(
+  ctx: CanvasRenderingContext2D,
+  view: View,
+  width: number,
+  height: number,
+  dpr: number,
+  theme: Theme,
+): void {
   // Keep dots at least 20 screen pixels apart however far out the view is zoomed.
   let spacing = GRID_SPACING;
   while (spacing * view.zoom < 20) spacing *= 2;
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  if (theme === "blueprint") {
+    drawGridLines(ctx, view, width, height, spacing);
+    return;
+  }
+
   ctx.fillStyle = GRID_DOT;
   const size = 1.5;
   const startX = Math.floor(view.x / spacing) * spacing;
@@ -319,10 +373,12 @@ export function renderBoard(
   dpr: number,
   pictures: PictureSource,
 ): void {
+  const theme = themeOf(board);
+
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.fillStyle = PAPER;
+  ctx.fillStyle = paperFor(theme, PAPER);
   ctx.fillRect(0, 0, width * dpr, height * dpr);
-  drawGrid(ctx, view, width, height, dpr);
+  drawGrid(ctx, view, width, height, dpr, theme);
 
   const left = view.x;
   const top = view.y;
@@ -336,7 +392,7 @@ export function renderBoard(
     for (const object of drawOrder(layer.objects)) {
       const box = bounds(object);
       if (box.x1 < left || box.x0 > right || box.y1 < top || box.y0 > bottom) continue;
-      drawObject(ctx, object, pictures);
+      drawObject(ctx, object, pictures, theme);
     }
   }
 }

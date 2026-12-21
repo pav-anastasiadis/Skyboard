@@ -1,5 +1,8 @@
+import { BLUEPRINT_INK, inkFor, newInfoPanel, paperFor, themeOf } from "./blueprint.js";
+import type { Theme } from "./blueprint.js";
 import { eraseCircle, hitsStroke } from "./erase.js";
 import { boardToSvg } from "./export.js";
+import { InfoPanelView } from "./info-panel.js";
 import {
   applyView,
   bounds,
@@ -31,14 +34,18 @@ import { drawReadout, drawRulers } from "./ruler-draw.js";
 import { contains, findSnap, handlesOf, positionOnEdge, rotateAbout, snapToEdge, UNITS_PER_CM } from "./ruler-geometry.js";
 import type { Edge, Ruler, RulerKind } from "./ruler-geometry.js";
 import { splitByRect } from "./split.js";
+import { continueList, INDENT, indentLines, outdentLines } from "./text-edit.js";
+import type { TextEdit } from "./text-edit.js";
 import { Toolbar } from "./toolbar.js";
-import { lassoCatches, scaleObject, translateObject } from "./transform.js";
+import { lassoCatches, resizeText, scaleObject, setWrapWidth, translateObject } from "./transform.js";
+import type { WrapSide } from "./transform.js";
 import { newBoard, newId, newLayer } from "./types.js";
 import type {
   Board,
   BoardObject,
   EraserMode,
   ImageObject,
+  InfoPanel,
   Layer,
   NoteChild,
   NoteObject,
@@ -73,6 +80,12 @@ const TEXT_MAX_WIDTH = 480;
 /** How wide a new typed text box is before it has any text, in screen pixels. */
 const TEXT_TYPING_WIDTH = 320;
 const TEXT_MAX_LENGTH = 20000;
+/** How much one Ctrl+Shift+> makes a text box's font bigger. */
+const TEXT_SIZE_STEP = 1.15;
+/** The toolbar's pen buttons. */
+const PEN_BUTTON = ".tool.pen";
+const BIGGER_KEYS = [">", "."];
+const SMALLER_KEYS = ["<", ","];
 /** How close to a ruler's edge, in screen pixels, a stroke must start to follow it. */
 const SNAP_REACH = 16;
 /** How close to a ruler's handle, in screen pixels, a press must be to take hold of it. */
@@ -114,10 +127,14 @@ const pictureSource = (src: string): CanvasImageSource | undefined => pictures.g
 interface Snapshot {
   layers: Layer[];
   activeId: string;
+  info: InfoPanel | undefined;
 }
 const undoStack: Snapshot[] = [];
 const redoStack: Snapshot[] = [];
-const snapshot = (): Snapshot => ({ layers: board.layers, activeId });
+const snapshot = (): Snapshot => ({ layers: board.layers, activeId, info: board.info });
+
+/** Lines drawn over the board, such as the lasso. Blue would be lost on a blueprint. */
+const selectColor = (): string => (themeOf(board) === "blueprint" ? BLUEPRINT_INK : SELECT_BLUE);
 
 /** The layer the pen writes on. */
 function activeLayer(): Layer {
@@ -152,6 +169,7 @@ const liveCtx = liveCanvas.getContext("2d", { desynchronized: true }) as CanvasR
 const toast = document.getElementById("toast") as HTMLElement;
 const selectionActions = document.getElementById("selection-actions") as HTMLElement;
 const noteColors = document.getElementById("note-colors") as HTMLElement;
+const textColors = document.getElementById("text-colors") as HTMLElement;
 const moveMenu = document.getElementById("move-to-layer") as HTMLSelectElement;
 const textEditor = document.getElementById("text-editor") as HTMLTextAreaElement;
 const noteColorButtons: HTMLButtonElement[] = NOTE_COLORS.map((color, index) => {
@@ -163,6 +181,16 @@ const noteColorButtons: HTMLButtonElement[] = NOTE_COLORS.map((color, index) => 
   button.setAttribute("aria-label", "Note colour " + (index + 1));
   button.addEventListener("click", () => setNoteColor(color));
   noteColors.append(button);
+  return button;
+});
+// One swatch for each pen. Its colour is the pen's, so it is set when the swatches are shown.
+const textColorButtons: HTMLButtonElement[] = DEFAULT_PENS.map((_, index) => {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "swatch";
+  button.setAttribute("aria-label", "Text colour of pen " + (index + 1));
+  button.addEventListener("click", () => setTextColor(pens[index].color));
+  textColors.append(button);
   return button;
 });
 
@@ -247,6 +275,23 @@ function selectedItems(): Located[] {
   return items;
 }
 
+/** The text box that is selected, when it is the only thing selected. */
+function selectedText(): Located | null {
+  const items = selectedItems();
+  return items.length === 1 && items[0].object.type === "text" ? items[0] : null;
+}
+
+/** Every selected text box, on the layer or on a sticky note. */
+function selectedTexts(): TextObject[] {
+  const texts: TextObject[] = [];
+  for (const { object } of selectedItems()) {
+    if (object.type === "text") {
+      texts.push(object);
+    }
+  }
+  return texts;
+}
+
 /** An object's box in canvas units. Things on a note are measured from the note's corner. */
 function canvasBounds(item: Located): Box {
   const box = bounds(item.object);
@@ -292,7 +337,7 @@ function renderLive(): void {
 
   if (gesture?.kind === "draw") {
     applyView(liveCtx, view, dpr);
-    drawStroke(liveCtx, gesture.stroke);
+    drawStroke(liveCtx, gesture.stroke, themeOf(board));
   }
 
   if (gesture?.kind === "lasso" && gesture.path.length >= 4) {
@@ -306,7 +351,7 @@ function renderLive(): void {
     liveCtx.fill();
     liveCtx.setLineDash([6 / view.zoom, 5 / view.zoom]);
     liveCtx.lineWidth = 1.5 / view.zoom;
-    liveCtx.strokeStyle = SELECT_BLUE;
+    liveCtx.strokeStyle = selectColor();
     liveCtx.stroke();
     liveCtx.setLineDash([]);
   }
@@ -316,11 +361,12 @@ function renderLive(): void {
     liveCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     liveCtx.setLineDash([6, 4]);
     liveCtx.lineWidth = 1.5;
-    liveCtx.strokeStyle = SELECT_BLUE;
+    liveCtx.strokeStyle = selectColor();
     liveCtx.strokeRect(frame.x0, frame.y0, frame.x1 - frame.x0, frame.y1 - frame.y0);
     liveCtx.setLineDash([]);
     liveCtx.fillStyle = "#ffffff";
-    for (const [x, y] of corners(frame)) {
+    const handles = [...corners(frame), ...sideHandles(frame).map((handle) => handle.at)];
+    for (const [x, y] of handles) {
       liveCtx.beginPath();
       liveCtx.rect(x - 5, y - 5, 10, 10);
       liveCtx.fill();
@@ -361,6 +407,22 @@ function corners(box: Box): [number, number][] {
   ];
 }
 
+/**
+ * The handles on the left and right of a lone selected text box. They change
+ * its wrap width; the corners scale it. Nothing else has them.
+ */
+function sideHandles(frame: Box): { side: WrapSide; at: [number, number] }[] {
+  if (!selectedText()) {
+    return [];
+  }
+
+  const middle = (frame.y0 + frame.y1) / 2;
+  return [
+    { side: "left", at: [frame.x0, middle] },
+    { side: "right", at: [frame.x1, middle] },
+  ];
+}
+
 /** Keep the selection's buttons just above it, out of the way while it is being dragged. */
 function placeSelectionActions(frame: Box | null): void {
   const show = frame !== null && gesture === null;
@@ -370,6 +432,14 @@ function placeSelectionActions(frame: Box | null): void {
   const note = selectedNote();
   noteColors.hidden = note === null;
   for (const button of noteColorButtons) button.classList.toggle("active", button.dataset.color === note?.color);
+  // The pens' colours appear when a text box is selected.
+  const texts = selectedTexts();
+  textColors.hidden = texts.length === 0;
+  textColorButtons.forEach((button, index) => {
+    const color = pens[index].color;
+    button.style.background = color;
+    button.classList.toggle("active", texts.length === 1 && texts[0].color === color);
+  });
 
   const boxWidth = selectionActions.offsetWidth;
   const boxHeight = selectionActions.offsetHeight;
@@ -385,6 +455,14 @@ function placeSelectionActions(frame: Box | null): void {
 const toolbar = new Toolbar(document.getElementById("ui") as HTMLElement, {
   selectPen(index) {
     activePen = index;
+    // While a text box is open, a pen gives it its colour and the typing goes on.
+    if (editing) {
+      editing.draft = { ...editing.draft, color: pens[index].color };
+      placeTextEditor();
+      textEditor.focus();
+      toolSettingsChanged();
+      return;
+    }
     setTool("pen");
   },
   changePen(index, pen) {
@@ -435,6 +513,15 @@ const toolbar = new Toolbar(document.getElementById("ui") as HTMLElement, {
   toggleLayerLocked(id) {
     changeLayers(board.layers.map((layer) => (layer.id === id ? { ...layer, locked: !layer.locked } : layer)));
   },
+  toggleInfoPanel() {
+    const info = board.info ?? { ...newInfoPanel(today()), visible: false };
+    changeInfo({ ...info, visible: !info.visible });
+  },
+  setInfoCorner(corner) {
+    if (board.info) {
+      changeInfo({ ...board.info, corner });
+    }
+  },
   undo,
   redo,
   resetZoom() {
@@ -444,11 +531,11 @@ const toolbar = new Toolbar(document.getElementById("ui") as HTMLElement, {
   newBoard() {
     // Clearing is one undo step, so a slip is easy to take back.
     forgetCurrentFile();
-    const empty = board.layers.length === 1 && board.layers[0].objects.length === 0;
+    const empty = board.layers.length === 1 && board.layers[0].objects.length === 0 && !board.info;
     if (!empty) {
       const fresh = newLayer("Layer 1");
       activeIdAfterChange = fresh.id;
-      changeLayers([fresh]);
+      changeLayers([fresh], undefined);
     }
     showToast("New board");
   },
@@ -460,8 +547,25 @@ const toolbar = new Toolbar(document.getElementById("ui") as HTMLElement, {
   },
 });
 
+const infoPanel = new InfoPanelView(document.getElementById("info-panel") as HTMLElement, { change: changeInfo });
+
+/** Today as 2026-12-17, in local time. */
+function today(): string {
+  const now = new Date();
+  const two = (value: number): string => String(value).padStart(2, "0");
+
+  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+}
+
 function refreshToolbar(): void {
+  const theme = themeOf(board);
+  // The title block belongs to the blueprint: off a blueprint it is kept but not shown.
+  infoPanel.update(theme === "blueprint" && board.info?.visible ? board.info : null);
+
   toolbar.update({
+    theme,
+    infoVisible: board.info?.visible === true,
+    infoCorner: board.info?.corner ?? null,
     pens,
     activePen,
     highlighter,
@@ -588,10 +692,11 @@ function record(before: Snapshot): void {
 /** Set by a change that also moves the active layer, such as adding one. */
 let activeIdAfterChange: string | null = null;
 
-/** Replace the layer list as one undo step. */
-function changeLayers(layers: Layer[]): void {
+/** Replace the layer list as one undo step. A new board passes a new title block too. */
+function changeLayers(layers: Layer[], info: InfoPanel | undefined = board.info): void {
   const before = snapshot();
   board.layers = layers;
+  board.info = info;
   if (activeIdAfterChange) activeId = activeIdAfterChange;
   activeIdAfterChange = null;
   activeId = activeLayer().id;
@@ -600,9 +705,17 @@ function changeLayers(layers: Layer[]): void {
   redraw();
 }
 
+/** Replace the title block as one undo step. */
+function changeInfo(info: InfoPanel): void {
+  const before = snapshot();
+  board.info = info;
+  record(before);
+}
+
 function restore(state: Snapshot): void {
   cancelText();
   board.layers = state.layers;
+  board.info = state.info;
   activeId = state.activeId;
   activeId = activeLayer().id;
   selection = new Set();
@@ -830,7 +943,7 @@ function addNote(): void {
 }
 
 function cleanText(value: string): string {
-  return value.replace(/\r\n?/g, "\n").replace(/\t/g, "    ").slice(0, TEXT_MAX_LENGTH);
+  return value.replace(/\r\n?/g, "\n").replace(/\t/g, INDENT).slice(0, TEXT_MAX_LENGTH);
 }
 
 /** Shrink a text box to its longest line, so its frame hugs the text. */
@@ -838,6 +951,82 @@ function fitText(text: TextObject): TextObject {
   const lines = layoutText(text).lines;
   const widest = Math.max(...lines.map((line) => measureLine(line, text.size)));
   return { ...text, width: Math.min(text.width, widest + text.size * 0.2) };
+}
+
+/** True for a box whose text fits its width without wrapping, so its frame hugs the text. */
+function hugsText(text: TextObject): boolean {
+  return layoutText(text).lines.length === text.text.split("\n").length;
+}
+
+/** How wide a text box on a sticky note may grow before it leaves the note. Off a note there is no limit. */
+function roomFor(text: TextObject, note: NoteObject | null): number {
+  return note ? Math.max(text.width, note.width - text.x - noteMargin(note)) : Infinity;
+}
+
+/** Change every selected text box, on the layer or on a sticky note, as one undo step. */
+function changeSelectedText(change: (text: TextObject, note: NoteObject | null) => TextObject): void {
+  if (selectedTexts().length === 0 || !canChangeLayer()) {
+    return;
+  }
+
+  const apply = <T extends BoardObject>(object: T, note: NoteObject | null): T =>
+    object.type === "text" && selection.has(object.id) ? (change(object, note) as T) : object;
+  const before = snapshot();
+  setActiveObjects(
+    activeLayer().objects.map((object) =>
+      object.type === "note"
+        ? { ...object, objects: object.objects.map((child) => apply(child, object)) }
+        : apply(object, null),
+    ),
+  );
+  record(before);
+  redraw();
+}
+
+/** Give the selected text boxes a colour. */
+function setTextColor(color: string): void {
+  if (selectedTexts().every((text) => text.color === color)) {
+    return;
+  }
+  changeSelectedText((text) => ({ ...text, color }));
+}
+
+/** Step the font size of the selected text boxes. A box that hugged its text still does afterwards. */
+function stepSelectedSize(factor: number): void {
+  changeSelectedText((text, note) => {
+    const next = resizeText(text, factor);
+    return hugsText(text) ? fitText({ ...next, width: roomFor(text, note) }) : next;
+  });
+}
+
+/** Step the font size of the box being typed in. */
+function stepDraftSize(factor: number): void {
+  if (!editing) {
+    return;
+  }
+
+  const { draft, refit, original, into } = editing;
+  const next = resizeText(draft, factor);
+  // Off a sticky note, a box that has not wrapped widens with its font, so it still does not wrap.
+  const onNote = original?.note != null || into !== undefined;
+  const width = refit && !onNote ? draft.width * (next.size / draft.size) : draft.width;
+  editing.draft = { ...next, width };
+  placeTextEditor();
+}
+
+/** The font size step a key press asks for: Ctrl+Shift+> is bigger, Ctrl+Shift+< smaller. Null for any other key. */
+function sizeStepOf(event: KeyboardEvent): number | null {
+  if (!(event.ctrlKey || event.metaKey) || !event.shiftKey) {
+    return null;
+  }
+  // The key's place on the keyboard, or failing that its character: layouts differ in which one they report.
+  if (event.code === "Period" || BIGGER_KEYS.includes(event.key)) {
+    return TEXT_SIZE_STEP;
+  }
+  if (event.code === "Comma" || SMALLER_KEYS.includes(event.key)) {
+    return 1 / TEXT_SIZE_STEP;
+  }
+  return null;
 }
 
 /** Put pasted text on the board as a text box, in the current pen's colour. Long lines wrap. */
@@ -884,6 +1073,9 @@ function noteMargin(note: NoteObject): number {
   return note.width * 0.06;
 }
 
+/** A text box on a sticky note is on the note's paper, not the blueprint's. */
+let editorTheme: Theme = "paper";
+
 function placeTextEditor(): void {
   if (!editing) return;
   const draft = editing.draft;
@@ -891,26 +1083,43 @@ function placeTextEditor(): void {
   textEditor.style.top = (draft.y - view.y) * view.zoom + "px";
   textEditor.style.width = draft.width * view.zoom + "px";
   textEditor.style.fontSize = draft.size * view.zoom + "px";
-  textEditor.style.color = draft.color;
+  textEditor.style.color = inkFor(draft.color, editorTheme);
   textEditor.style.height = "auto";
   textEditor.style.height = textEditor.scrollHeight + "px";
 }
 
-/** `fromKeyboard` is true when a key press opened the field, so there is no click to wait for. */
-function openTextEditor(next: Editing, fromKeyboard = false): void {
+/** A place on the screen, in pixels. */
+interface ScreenPoint {
+  x: number;
+  y: number;
+}
+
+/** Which character of the open field is under a point. The end of the text when none is. */
+function caretAt(point: ScreenPoint): number {
+  const position = document.caretPositionFromPoint?.(point.x, point.y);
+  return position?.offsetNode === textEditor ? position.offset : textEditor.value.length;
+}
+
+/**
+ * `fromKeyboard` is true when a key press opened the field, so there is no click to wait for.
+ * `clicked` is where a click opened it: the caret goes there, or to the end of the text without one.
+ */
+function openTextEditor(next: Editing, fromKeyboard = false, clicked?: ScreenPoint): void {
   commitText();
   // The field covers the text it replaces, in the colour of what is behind it.
   const behind = next.original?.note ?? activeLayer().objects.find((object) => object.id === next.into);
   editing = next;
   selection = new Set();
   textEditor.value = next.draft.text;
-  textEditor.style.background = behind?.type === "note" ? behind.color : PAPER;
+  editorTheme = behind?.type === "note" ? "paper" : themeOf(board);
+  textEditor.style.background = behind?.type === "note" ? behind.color : paperFor(editorTheme, PAPER);
   textEditor.hidden = false;
   placeTextEditor();
   redrawLive();
   const focus = (): void => {
     textEditor.focus();
-    textEditor.setSelectionRange(textEditor.value.length, textEditor.value.length);
+    const caret = clicked ? caretAt(clicked) : textEditor.value.length;
+    textEditor.setSelectionRange(caret, caret);
   };
   // After a click, wait for it to finish, or it takes the focus straight back.
   if (fromKeyboard) focus();
@@ -939,17 +1148,20 @@ function typeAt(cx: number, cy: number): void {
   });
 }
 
-/** Open a text box for typing. `append` is added to the end of its text, for a key that was just pressed. */
-function editText(item: Located, append = ""): void {
+/**
+ * Open a text box for typing. `append` is added to the end of its text, for a key that was just pressed.
+ * `clicked` is where it was clicked, for the caret.
+ */
+function editText(item: Located, append = "", clicked?: ScreenPoint): void {
   if (item.object.type !== "text") return;
   const text = item.object;
   const note = item.note;
-  const refit = layoutText(text).lines.length === text.text.split("\n").length;
+  const refit = hugsText(text);
   const placed = note ? (translateObject(text, note.x, note.y) as TextObject) : text;
   // A box that has not wrapped gets room to grow, but on a sticky note only as far as the note's edge.
-  const room = note ? Math.max(text.width, note.width - text.x - noteMargin(note)) : Infinity;
+  const room = roomFor(text, note);
   const width = refit ? Math.min(Math.max(placed.width, TEXT_TYPING_WIDTH / view.zoom), room) : placed.width;
-  openTextEditor({ original: item, draft: { ...placed, width, text: text.text + append }, refit }, append !== "");
+  openTextEditor({ original: item, draft: { ...placed, width, text: text.text + append }, refit }, append !== "", clicked);
 }
 
 /**
@@ -1020,9 +1232,11 @@ function commitText(): void {
   }
 
   const old = original.object as TextObject;
-  if (value === old.text || !locate(old.id)) return;
+  const { size, color } = draft;
+  const same = value === old.text && size === old.size && color === old.color;
+  if (same || !locate(old.id)) return;
   const before = snapshot();
-  const next = refit ? fitText({ ...old, width: draft.width, text: value }) : { ...old, text: value };
+  const next = refit ? fitText({ ...old, size, color, width: draft.width, text: value }) : { ...old, size, color, text: value };
   const change = <T extends BoardObject>(object: T): T[] =>
     object.id !== old.id ? [object] : value.trim() === "" ? [] : [next as T];
   setActiveObjects(
@@ -1035,9 +1249,71 @@ function commitText(): void {
 }
 
 textEditor.addEventListener("input", placeTextEditor);
-textEditor.addEventListener("blur", commitText);
+textEditor.addEventListener("blur", (event) => {
+  // A pen button recolours the open box, so going to one does not close it.
+  const next = event.relatedTarget;
+  if (next instanceof HTMLElement && next.closest(PEN_BUTTON) && !next.querySelector(".highlighter-bar")) {
+    return;
+  }
+  commitText();
+});
+/** Make an edit as if it were typed, so the field's own undo takes it back. */
+function typeEdit(edit: TextEdit): void {
+  textEditor.setSelectionRange(edit.from, edit.to);
+  if (edit.insert === "") {
+    document.execCommand("delete");
+  } else {
+    document.execCommand("insertText", false, edit.insert);
+  }
+  textEditor.setSelectionRange(edit.selectStart, edit.selectEnd);
+}
+
+/** What Tab or Enter does in the field, or null when the key is left to the browser. */
+function keyEdit(event: KeyboardEvent): TextEdit | null {
+  if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing) {
+    return null;
+  }
+
+  const { value, selectionStart: start, selectionEnd: end } = textEditor;
+  if (event.key === "Tab") {
+    return event.shiftKey ? outdentLines(value, start, end) : indentLines(value, start, end);
+  }
+  if (event.key === "Enter" && !event.shiftKey && start === end) {
+    return continueList(value, start);
+  }
+  return null;
+}
+
 textEditor.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") commitText();
+  // Tab would move on to the toolbar, which closes the box. It indents instead.
+  if (event.key === "Tab") {
+    event.preventDefault();
+  }
+
+  const step = sizeStepOf(event);
+  if (step !== null) {
+    event.preventDefault();
+    stepDraftSize(step);
+    return;
+  }
+
+  const edit = keyEdit(event);
+  if (edit) {
+    event.preventDefault();
+    typeEdit(edit);
+    return;
+  }
+
+  // Esc drops what was typed. Ctrl+Enter keeps it, as leaving the field does.
+  if (event.key === "Escape") {
+    cancelText();
+    return;
+  }
+
+  if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+    event.preventDefault();
+    commitText();
+  }
 });
 
 function blobToDataUrl(blob: Blob): Promise<string> {
@@ -1416,6 +1692,8 @@ type Gesture =
   /** `path` is the loop so far, flat x, y in canvas units. */
   | { kind: "lasso"; pointerId: number; path: number[]; startX: number; startY: number; far: boolean }
   | { kind: "move"; pointerId: number; before: Snapshot; base: BoardObject[]; startX: number; startY: number; moved: boolean }
+  /** Dragging one side of a text box. `startX` is where the drag began, in canvas units. */
+  | { kind: "wrap"; pointerId: number; before: Snapshot; base: BoardObject[]; side: WrapSide; startX: number; moved: boolean }
   | {
       kind: "scale";
       pointerId: number;
@@ -1469,6 +1747,17 @@ function startLasso(event: PointerEvent): void {
 
   if (frame) {
     const base = activeLayer().objects;
+    // On a short box the side handles are close to the corners, so they reach less far.
+    const sideReach = Math.min(HANDLE_REACH, (frame.y1 - frame.y0) / 4);
+    for (const { side, at } of sideHandles(frame)) {
+      if (Math.hypot(event.clientX - at[0], event.clientY - at[1]) > sideReach) {
+        continue;
+      }
+      gesture = { kind: "wrap", pointerId: event.pointerId, before: snapshot(), base, side, startX: cx, moved: false };
+      redrawLive();
+      return;
+    }
+
     const frameCorners = corners(frame);
     for (let i = 0; i < 4; i++) {
       const [hx, hy] = frameCorners[i];
@@ -1772,6 +2061,19 @@ function onPointerMove(event: PointerEvent): void {
       transformSelection(gesture.base, (object) => translateObject(object, dx, dy));
       break;
     }
+    case "wrap": {
+      const { side, startX } = gesture;
+      const dx = cx - startX;
+      gesture.moved = true;
+      transformSelection(gesture.base, (object) => {
+        if (object.type !== "text") {
+          return object;
+        }
+        const edge = side === "left" ? object.x : object.x + object.width;
+        return setWrapWidth(object, side, edge + dx);
+      });
+      break;
+    }
     case "scale": {
       const { anchorX, anchorY } = gesture;
       const factor = Math.max(0.05, Math.hypot(cx - anchorX, cy - anchorY) / gesture.startDistance);
@@ -1811,7 +2113,7 @@ function onPointerUp(event: PointerEvent): void {
       if (front?.id === activeLayer().id && !hadNotes) {
         // Ink the finished stroke onto the board and clear the live copy in one step.
         applyView(boardCtx, view, dpr);
-        drawStroke(boardCtx, finished.stroke);
+        drawStroke(boardCtx, finished.stroke, themeOf(board));
         redrawLive();
       } else {
         // The stroke belongs under another layer or a sticky note, so everything is drawn again in order.
@@ -1857,6 +2159,7 @@ function onPointerUp(event: PointerEvent): void {
       break;
     }
     case "move":
+    case "wrap":
     case "scale":
       if (finished.moved) {
         rehome(selection);
@@ -1867,7 +2170,7 @@ function onPointerUp(event: PointerEvent): void {
     case "text": {
       const [x, y] = view.toCanvas(event.clientX, event.clientY);
       const hit = pick(x, y);
-      if (hit?.object.type === "text") editText(hit);
+      if (hit?.object.type === "text") editText(hit, "", { x: event.clientX, y: event.clientY });
       else typeAt(x, y);
       break;
     }
@@ -1890,7 +2193,7 @@ liveCanvas.addEventListener("dblclick", (event) => {
   if (tool !== "lasso" || !canChangeLayer()) return;
   const [x, y] = view.toCanvas(event.clientX, event.clientY);
   const hit = pick(x, y);
-  if (hit?.object.type === "text") editText(hit);
+  if (hit?.object.type === "text") editText(hit, "", { x: event.clientX, y: event.clientY });
 });
 
 // Mouse wheel and touchpad: scroll pans, pinch or Ctrl+scroll zooms.
@@ -1924,6 +2227,13 @@ window.addEventListener("keydown", (event) => {
   if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
   const key = event.key.toLowerCase();
 
+  const step = sizeStepOf(event);
+  if (step !== null && tool === "lasso") {
+    stepSelectedSize(step);
+    event.preventDefault();
+    return;
+  }
+
   if (event.ctrlKey || event.metaKey) {
     if (key === "z" && !event.shiftKey) undo();
     else if (key === "y" || (key === "z" && event.shiftKey)) redo();
@@ -1935,6 +2245,16 @@ window.addEventListener("keydown", (event) => {
     } else return; // Ctrl+V is left alone so the paste event fires.
     event.preventDefault();
     return;
+  }
+
+  // With one text box selected, Enter or F2 opens it for typing.
+  if (tool === "lasso" && (event.key === "Enter" || event.key === "F2") && canChangeLayer()) {
+    const text = selectedText();
+    if (text) {
+      editText(text);
+      event.preventDefault();
+      return;
+    }
   }
 
   // With a sticky note selected, typing writes on the note. Shortcut keys are letters too,
