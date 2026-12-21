@@ -37,7 +37,7 @@ import { splitByRect } from "./split.js";
 import { continueList, INDENT, indentLines, outdentLines } from "./text-edit.js";
 import type { TextEdit } from "./text-edit.js";
 import { Toolbar } from "./toolbar.js";
-import { lassoCatches, scaleObject, translateObject } from "./transform.js";
+import { lassoCatches, resizeText, scaleObject, translateObject } from "./transform.js";
 import { newBoard, newId, newLayer } from "./types.js";
 import type {
   Board,
@@ -79,6 +79,10 @@ const TEXT_MAX_WIDTH = 480;
 /** How wide a new typed text box is before it has any text, in screen pixels. */
 const TEXT_TYPING_WIDTH = 320;
 const TEXT_MAX_LENGTH = 20000;
+/** How much one Ctrl+Shift+> makes a text box's font bigger. */
+const TEXT_SIZE_STEP = 1.15;
+const BIGGER_KEYS = [">", "."];
+const SMALLER_KEYS = ["<", ","];
 /** How close to a ruler's edge, in screen pixels, a stroke must start to follow it. */
 const SNAP_REACH = 16;
 /** How close to a ruler's handle, in screen pixels, a press must be to take hold of it. */
@@ -891,6 +895,75 @@ function fitText(text: TextObject): TextObject {
   return { ...text, width: Math.min(text.width, widest + text.size * 0.2) };
 }
 
+/** True for a box whose text fits its width without wrapping, so its frame hugs the text. */
+function hugsText(text: TextObject): boolean {
+  return layoutText(text).lines.length === text.text.split("\n").length;
+}
+
+/** How wide a text box on a sticky note may grow before it leaves the note. Off a note there is no limit. */
+function roomFor(text: TextObject, note: NoteObject | null): number {
+  return note ? Math.max(text.width, note.width - text.x - noteMargin(note)) : Infinity;
+}
+
+/** Change every selected text box, on the layer or on a sticky note, as one undo step. */
+function changeSelectedText(change: (text: TextObject, note: NoteObject | null) => TextObject): void {
+  const hasText = selectedItems().some((item) => item.object.type === "text");
+  if (!hasText || !canChangeLayer()) {
+    return;
+  }
+
+  const apply = <T extends BoardObject>(object: T, note: NoteObject | null): T =>
+    object.type === "text" && selection.has(object.id) ? (change(object, note) as T) : object;
+  const before = snapshot();
+  setActiveObjects(
+    activeLayer().objects.map((object) =>
+      object.type === "note"
+        ? { ...object, objects: object.objects.map((child) => apply(child, object)) }
+        : apply(object, null),
+    ),
+  );
+  record(before);
+  redraw();
+}
+
+/** Step the font size of the selected text boxes. A box that hugged its text still does afterwards. */
+function stepSelectedSize(factor: number): void {
+  changeSelectedText((text, note) => {
+    const next = resizeText(text, factor);
+    return hugsText(text) ? fitText({ ...next, width: roomFor(text, note) }) : next;
+  });
+}
+
+/** Step the font size of the box being typed in. */
+function stepDraftSize(factor: number): void {
+  if (!editing) {
+    return;
+  }
+
+  const { draft, refit, original, into } = editing;
+  const next = resizeText(draft, factor);
+  // Off a sticky note, a box that has not wrapped widens with its font, so it still does not wrap.
+  const onNote = original?.note != null || into !== undefined;
+  const width = refit && !onNote ? draft.width * (next.size / draft.size) : draft.width;
+  editing.draft = { ...next, width };
+  placeTextEditor();
+}
+
+/** The font size step a key press asks for: Ctrl+Shift+> is bigger, Ctrl+Shift+< smaller. Null for any other key. */
+function sizeStepOf(event: KeyboardEvent): number | null {
+  if (!(event.ctrlKey || event.metaKey) || !event.shiftKey) {
+    return null;
+  }
+  // The key's place on the keyboard, or failing that its character: layouts differ in which one they report.
+  if (event.code === "Period" || BIGGER_KEYS.includes(event.key)) {
+    return TEXT_SIZE_STEP;
+  }
+  if (event.code === "Comma" || SMALLER_KEYS.includes(event.key)) {
+    return 1 / TEXT_SIZE_STEP;
+  }
+  return null;
+}
+
 /** Put pasted text on the board as a text box, in the current pen's colour. Long lines wrap. */
 function addText(pasted: string): void {
   const value = cleanText(pasted).trim();
@@ -1018,10 +1091,10 @@ function editText(item: Located, append = "", clicked?: ScreenPoint): void {
   if (item.object.type !== "text") return;
   const text = item.object;
   const note = item.note;
-  const refit = layoutText(text).lines.length === text.text.split("\n").length;
+  const refit = hugsText(text);
   const placed = note ? (translateObject(text, note.x, note.y) as TextObject) : text;
   // A box that has not wrapped gets room to grow, but on a sticky note only as far as the note's edge.
-  const room = note ? Math.max(text.width, note.width - text.x - noteMargin(note)) : Infinity;
+  const room = roomFor(text, note);
   const width = refit ? Math.min(Math.max(placed.width, TEXT_TYPING_WIDTH / view.zoom), room) : placed.width;
   openTextEditor({ original: item, draft: { ...placed, width, text: text.text + append }, refit }, append !== "", clicked);
 }
@@ -1094,9 +1167,11 @@ function commitText(): void {
   }
 
   const old = original.object as TextObject;
-  if (value === old.text || !locate(old.id)) return;
+  const { size } = draft;
+  const same = value === old.text && size === old.size;
+  if (same || !locate(old.id)) return;
   const before = snapshot();
-  const next = refit ? fitText({ ...old, width: draft.width, text: value }) : { ...old, text: value };
+  const next = refit ? fitText({ ...old, size, width: draft.width, text: value }) : { ...old, size, text: value };
   const change = <T extends BoardObject>(object: T): T[] =>
     object.id !== old.id ? [object] : value.trim() === "" ? [] : [next as T];
   setActiveObjects(
@@ -1141,6 +1216,13 @@ textEditor.addEventListener("keydown", (event) => {
   // Tab would move on to the toolbar, which closes the box. It indents instead.
   if (event.key === "Tab") {
     event.preventDefault();
+  }
+
+  const step = sizeStepOf(event);
+  if (step !== null) {
+    event.preventDefault();
+    stepDraftSize(step);
+    return;
   }
 
   const edit = keyEdit(event);
@@ -2045,6 +2127,13 @@ window.addEventListener("keydown", (event) => {
   const target = event.target as HTMLElement | null;
   if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
   const key = event.key.toLowerCase();
+
+  const step = sizeStepOf(event);
+  if (step !== null && tool === "lasso") {
+    stepSelectedSize(step);
+    event.preventDefault();
+    return;
+  }
 
   if (event.ctrlKey || event.metaKey) {
     if (key === "z" && !event.shiftKey) undo();

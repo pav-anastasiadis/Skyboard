@@ -1,7 +1,7 @@
 // Moving and resizing objects, and deciding what a lasso has caught.
 // Pure functions: objects are never changed in place, a new one is returned.
 
-import type { BoardObject, NoteChild, Stroke } from "./types.js";
+import type { BoardObject, NoteChild, Stroke, TextObject } from "./types.js";
 
 function round(value: number): number {
   return Math.round(value * 100) / 100;
@@ -51,6 +51,16 @@ export function scaleObject(object: BoardObject, ax: number, ay: number, factor:
         objects: object.objects.map((child) => scaleObject(child, 0, 0, factor) as NoteChild),
       };
   }
+}
+
+/** The smallest and largest font size a step can reach, in canvas units. */
+export const TEXT_SIZE_MIN = 2;
+export const TEXT_SIZE_MAX = 2000;
+
+/** Change a text box's font size by `factor`. Its corner and wrap width stay, so the text reflows. */
+export function resizeText(text: TextObject, factor: number): TextObject {
+  const size = Math.min(TEXT_SIZE_MAX, Math.max(TEXT_SIZE_MIN, text.size * factor));
+  return { ...text, size };
 }
 
 /** `polygon` is flat: x, y, x, y, ... and is treated as closed. */

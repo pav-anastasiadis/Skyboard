@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { lassoCatches, pointInPolygon, scaleObject, translateObject } from "../dist/transform.js";
+import {
+  lassoCatches,
+  pointInPolygon,
+  resizeText,
+  scaleObject,
+  TEXT_SIZE_MAX,
+  TEXT_SIZE_MIN,
+  translateObject,
+} from "../dist/transform.js";
 
 const square = [0, 0, 100, 0, 100, 100, 0, 100];
 const stroke = (points) => ({ type: "stroke", id: "s", color: "#000", width: 4, points });
@@ -85,4 +93,16 @@ test("resizing a text box scales its wrap width and font size together", () => {
   const text = { type: "text", id: "t", x: 10, y: 10, width: 200, size: 18, color: "#000", text: "hello" };
   const scaled = scaleObject(text, 10, 10, 2);
   assert.deepEqual([scaled.x, scaled.y, scaled.width, scaled.size], [10, 10, 400, 36]);
+});
+
+const words = { type: "text", id: "t", x: 10, y: 10, width: 200, size: 20, color: "#000", text: "hello" };
+
+test("stepping the font size keeps the box where it is and as wide as it was", () => {
+  const bigger = resizeText(words, 1.5);
+  assert.deepEqual([bigger.x, bigger.y, bigger.width, bigger.size], [10, 10, 200, 30]);
+});
+
+test("the font size stops at its limits", () => {
+  assert.equal(resizeText(words, 1e6).size, TEXT_SIZE_MAX);
+  assert.equal(resizeText(words, 1e-6).size, TEXT_SIZE_MIN);
 });
