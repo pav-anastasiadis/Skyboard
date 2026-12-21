@@ -14,7 +14,8 @@ It is written in TypeScript and runs two ways: in a browser, to try features out
 - **Named layers.** The layer button in the bottom menu shows the layer you are writing on. Tap it and the list floats up: switch, add, rename, reorder, hide, lock and delete. Lock a picture's layer and you can write over it without moving it.
 - **Lasso.** Circle things on the current layer to pick them up, or tap one. Drag to move, drag a corner to resize, and Delete removes them. It never picks up anything from another layer. "Move to layer" sends what is selected to a layer you choose.
 - **Pictures and text.** Paste either with Ctrl+V. It lands in the middle of the screen, selected, ready to move or resize. Long text wraps.
-- **Typing.** Pick the text tool and click the board to type, in the current pen's colour. Click a text box to change it; with the lasso, double tap it. A box left empty is removed.
+- **Typing.** Pick the text tool and click the board to type, in the current pen's colour. Click a text box to change it; with the lasso, double tap it or press Enter. The caret lands where you click. Leaving the box or Ctrl+Enter keeps what you typed, Esc drops it. Tab indents, and Enter on a `- ` or `1. ` line starts the next list item. A box left empty is removed.
+- **Text colour, size and width.** Tap a pen while a text box is open to recolour it, or select the box and pick a colour above it. Ctrl+Shift+> and Ctrl+Shift+< step the font size. Drag a side handle of a selected box to change its width: the text reflows and the font stays.
 - **Sticky notes.** The note button drops a note on the current layer. A note is always on top of everything else on its layer, and what you write on it belongs to it. Draw one line from the board onto a note and the line is cut at the note's edge: move the note and the part on it comes along. Text and pictures go on a note too. Select a note and just start typing: the text begins at the note's top-left corner and wraps at its edge. Or select a note and paste, or drag something onto it. Drag it off again and it is back on the layer. The lasso can pick up single things on a note.
 - **Rulers and a protractor.** The ruler button offers three: a long ruler that runs from edge to edge of the screen, a 15 cm short ruler with both ends in view, and a half-circle protractor. They are see-through and more than one can be out at once. Start a line on or beside an edge and the pen follows it, with the length shown as you draw. Round the protractor's curve the pen follows the curve and shows the angle. A tap on an edge marks a point.
 - **Marks tied to the canvas.** Zoom in and a ruler's marks spread out with the drawing, so a line measured as 5 cm still measures 5 cm. One centimetre is 37.8 canvas units, which is a centimetre on screen at 100% zoom on a standard display.
@@ -76,6 +77,11 @@ The app keeps its own autosave, apart from the browser's. Board files open in bo
 | `T` | Text |
 | `N` | Add a sticky note |
 | `Ctrl+V` | Paste a picture or text |
+| `Enter`, `F2` | Open the selected text box |
+| `Ctrl+Enter` | Keep what was typed and close the text box |
+| `Esc` in a text box | Drop what was typed |
+| `Tab`, `Shift+Tab` in a text box | Indent, outdent |
+| `Ctrl+Shift+>`, `Ctrl+Shift+<` | Bigger, smaller text |
 | `Delete` | Delete what the lasso has picked up |
 | `Esc` | Let go of the selection |
 | `Ctrl+Z`, `Ctrl+Y` | Undo, redo |
@@ -150,6 +156,7 @@ src/toolbar.ts      the bottom menu and its pop-ups
 src/render.ts       drawing strokes, pictures and the canvas
 src/erase.ts        eraser geometry
 src/transform.ts    moving and resizing, and what a lasso catches
+src/text-edit.ts    what Tab and Enter do in a text box
 src/split.ts        cutting a stroke at the edge of a sticky note
 src/ruler-geometry.ts  where rulers are, what the pen snaps to, how they turn
 src/ruler-draw.ts   drawing the rulers and the protractor
