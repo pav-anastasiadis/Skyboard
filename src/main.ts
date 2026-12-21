@@ -257,6 +257,12 @@ function selectedItems(): Located[] {
   return items;
 }
 
+/** The text box that is selected, when it is the only thing selected. */
+function selectedText(): Located | null {
+  const items = selectedItems();
+  return items.length === 1 && items[0].object.type === "text" ? items[0] : null;
+}
+
 /** An object's box in canvas units. Things on a note are measured from the note's corner. */
 function canvasBounds(item: Located): Box {
   const box = bounds(item.object);
@@ -2051,6 +2057,16 @@ window.addEventListener("keydown", (event) => {
     } else return; // Ctrl+V is left alone so the paste event fires.
     event.preventDefault();
     return;
+  }
+
+  // With one text box selected, Enter or F2 opens it for typing.
+  if (tool === "lasso" && (event.key === "Enter" || event.key === "F2") && canChangeLayer()) {
+    const text = selectedText();
+    if (text) {
+      editText(text);
+      event.preventDefault();
+      return;
+    }
   }
 
   // With a sticky note selected, typing writes on the note. Shortcut keys are letters too,
