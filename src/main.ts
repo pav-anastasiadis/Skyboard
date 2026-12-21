@@ -37,7 +37,8 @@ import { splitByRect } from "./split.js";
 import { continueList, INDENT, indentLines, outdentLines } from "./text-edit.js";
 import type { TextEdit } from "./text-edit.js";
 import { Toolbar } from "./toolbar.js";
-import { lassoCatches, resizeText, scaleObject, translateObject } from "./transform.js";
+import { lassoCatches, resizeText, scaleObject, setWrapWidth, translateObject } from "./transform.js";
+import type { WrapSide } from "./transform.js";
 import { newBoard, newId, newLayer } from "./types.js";
 import type {
   Board,
@@ -364,7 +365,8 @@ function renderLive(): void {
     liveCtx.strokeRect(frame.x0, frame.y0, frame.x1 - frame.x0, frame.y1 - frame.y0);
     liveCtx.setLineDash([]);
     liveCtx.fillStyle = "#ffffff";
-    for (const [x, y] of corners(frame)) {
+    const handles = [...corners(frame), ...sideHandles(frame).map((handle) => handle.at)];
+    for (const [x, y] of handles) {
       liveCtx.beginPath();
       liveCtx.rect(x - 5, y - 5, 10, 10);
       liveCtx.fill();
@@ -402,6 +404,22 @@ function corners(box: Box): [number, number][] {
     [box.x1, box.y0],
     [box.x1, box.y1],
     [box.x0, box.y1],
+  ];
+}
+
+/**
+ * The handles on the left and right of a lone selected text box. They change
+ * its wrap width; the corners scale it. Nothing else has them.
+ */
+function sideHandles(frame: Box): { side: WrapSide; at: [number, number] }[] {
+  if (!selectedText()) {
+    return [];
+  }
+
+  const middle = (frame.y0 + frame.y1) / 2;
+  return [
+    { side: "left", at: [frame.x0, middle] },
+    { side: "right", at: [frame.x1, middle] },
   ];
 }
 
@@ -1674,6 +1692,8 @@ type Gesture =
   /** `path` is the loop so far, flat x, y in canvas units. */
   | { kind: "lasso"; pointerId: number; path: number[]; startX: number; startY: number; far: boolean }
   | { kind: "move"; pointerId: number; before: Snapshot; base: BoardObject[]; startX: number; startY: number; moved: boolean }
+  /** Dragging one side of a text box. `startX` is where the drag began, in canvas units. */
+  | { kind: "wrap"; pointerId: number; before: Snapshot; base: BoardObject[]; side: WrapSide; startX: number; moved: boolean }
   | {
       kind: "scale";
       pointerId: number;
@@ -1727,6 +1747,17 @@ function startLasso(event: PointerEvent): void {
 
   if (frame) {
     const base = activeLayer().objects;
+    // On a short box the side handles are close to the corners, so they reach less far.
+    const sideReach = Math.min(HANDLE_REACH, (frame.y1 - frame.y0) / 4);
+    for (const { side, at } of sideHandles(frame)) {
+      if (Math.hypot(event.clientX - at[0], event.clientY - at[1]) > sideReach) {
+        continue;
+      }
+      gesture = { kind: "wrap", pointerId: event.pointerId, before: snapshot(), base, side, startX: cx, moved: false };
+      redrawLive();
+      return;
+    }
+
     const frameCorners = corners(frame);
     for (let i = 0; i < 4; i++) {
       const [hx, hy] = frameCorners[i];
@@ -2030,6 +2061,19 @@ function onPointerMove(event: PointerEvent): void {
       transformSelection(gesture.base, (object) => translateObject(object, dx, dy));
       break;
     }
+    case "wrap": {
+      const { side, startX } = gesture;
+      const dx = cx - startX;
+      gesture.moved = true;
+      transformSelection(gesture.base, (object) => {
+        if (object.type !== "text") {
+          return object;
+        }
+        const edge = side === "left" ? object.x : object.x + object.width;
+        return setWrapWidth(object, side, edge + dx);
+      });
+      break;
+    }
     case "scale": {
       const { anchorX, anchorY } = gesture;
       const factor = Math.max(0.05, Math.hypot(cx - anchorX, cy - anchorY) / gesture.startDistance);
@@ -2115,6 +2159,7 @@ function onPointerUp(event: PointerEvent): void {
       break;
     }
     case "move":
+    case "wrap":
     case "scale":
       if (finished.moved) {
         rehome(selection);

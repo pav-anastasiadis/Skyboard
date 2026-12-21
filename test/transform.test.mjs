@@ -4,7 +4,9 @@ import {
   lassoCatches,
   pointInPolygon,
   resizeText,
+  MIN_WRAP_EMS,
   scaleObject,
+  setWrapWidth,
   TEXT_SIZE_MAX,
   TEXT_SIZE_MIN,
   translateObject,
@@ -105,4 +107,22 @@ test("stepping the font size keeps the box where it is and as wide as it was", (
 test("the font size stops at its limits", () => {
   assert.equal(resizeText(words, 1e6).size, TEXT_SIZE_MAX);
   assert.equal(resizeText(words, 1e-6).size, TEXT_SIZE_MIN);
+});
+
+test("dragging a text box's right side changes its wrap width only", () => {
+  const wider = setWrapWidth(words, "right", 310);
+  assert.deepEqual([wider.x, wider.y, wider.width, wider.size], [10, 10, 300, 20]);
+});
+
+test("dragging a text box's left side keeps its right side in place", () => {
+  const narrower = setWrapWidth(words, "left", 110);
+  assert.deepEqual([narrower.x, narrower.width], [110, 100]);
+  assert.equal(narrower.x + narrower.width, words.x + words.width);
+});
+
+test("a text box cannot be made narrower than a couple of letters", () => {
+  const floor = MIN_WRAP_EMS * words.size;
+  assert.equal(setWrapWidth(words, "right", -500).width, floor);
+  const fromLeft = setWrapWidth(words, "left", 5000);
+  assert.deepEqual([fromLeft.x, fromLeft.width], [210 - floor, floor]);
 });
