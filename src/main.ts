@@ -944,8 +944,23 @@ function placeTextEditor(): void {
   textEditor.style.height = textEditor.scrollHeight + "px";
 }
 
-/** `fromKeyboard` is true when a key press opened the field, so there is no click to wait for. */
-function openTextEditor(next: Editing, fromKeyboard = false): void {
+/** A place on the screen, in pixels. */
+interface ScreenPoint {
+  x: number;
+  y: number;
+}
+
+/** Which character of the open field is under a point. The end of the text when none is. */
+function caretAt(point: ScreenPoint): number {
+  const position = document.caretPositionFromPoint?.(point.x, point.y);
+  return position?.offsetNode === textEditor ? position.offset : textEditor.value.length;
+}
+
+/**
+ * `fromKeyboard` is true when a key press opened the field, so there is no click to wait for.
+ * `clicked` is where a click opened it: the caret goes there, or to the end of the text without one.
+ */
+function openTextEditor(next: Editing, fromKeyboard = false, clicked?: ScreenPoint): void {
   commitText();
   // The field covers the text it replaces, in the colour of what is behind it.
   const behind = next.original?.note ?? activeLayer().objects.find((object) => object.id === next.into);
@@ -959,7 +974,8 @@ function openTextEditor(next: Editing, fromKeyboard = false): void {
   redrawLive();
   const focus = (): void => {
     textEditor.focus();
-    textEditor.setSelectionRange(textEditor.value.length, textEditor.value.length);
+    const caret = clicked ? caretAt(clicked) : textEditor.value.length;
+    textEditor.setSelectionRange(caret, caret);
   };
   // After a click, wait for it to finish, or it takes the focus straight back.
   if (fromKeyboard) focus();
@@ -988,8 +1004,11 @@ function typeAt(cx: number, cy: number): void {
   });
 }
 
-/** Open a text box for typing. `append` is added to the end of its text, for a key that was just pressed. */
-function editText(item: Located, append = ""): void {
+/**
+ * Open a text box for typing. `append` is added to the end of its text, for a key that was just pressed.
+ * `clicked` is where it was clicked, for the caret.
+ */
+function editText(item: Located, append = "", clicked?: ScreenPoint): void {
   if (item.object.type !== "text") return;
   const text = item.object;
   const note = item.note;
@@ -998,7 +1017,7 @@ function editText(item: Located, append = ""): void {
   // A box that has not wrapped gets room to grow, but on a sticky note only as far as the note's edge.
   const room = note ? Math.max(text.width, note.width - text.x - noteMargin(note)) : Infinity;
   const width = refit ? Math.min(Math.max(placed.width, TEXT_TYPING_WIDTH / view.zoom), room) : placed.width;
-  openTextEditor({ original: item, draft: { ...placed, width, text: text.text + append }, refit }, append !== "");
+  openTextEditor({ original: item, draft: { ...placed, width, text: text.text + append }, refit }, append !== "", clicked);
 }
 
 /**
@@ -1964,7 +1983,7 @@ function onPointerUp(event: PointerEvent): void {
     case "text": {
       const [x, y] = view.toCanvas(event.clientX, event.clientY);
       const hit = pick(x, y);
-      if (hit?.object.type === "text") editText(hit);
+      if (hit?.object.type === "text") editText(hit, "", { x: event.clientX, y: event.clientY });
       else typeAt(x, y);
       break;
     }
@@ -1987,7 +2006,7 @@ liveCanvas.addEventListener("dblclick", (event) => {
   if (tool !== "lasso" || !canChangeLayer()) return;
   const [x, y] = view.toCanvas(event.clientX, event.clientY);
   const hit = pick(x, y);
-  if (hit?.object.type === "text") editText(hit);
+  if (hit?.object.type === "text") editText(hit, "", { x: event.clientX, y: event.clientY });
 });
 
 // Mouse wheel and touchpad: scroll pans, pinch or Ctrl+scroll zooms.
