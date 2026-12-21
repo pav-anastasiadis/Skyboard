@@ -81,6 +81,8 @@ const TEXT_TYPING_WIDTH = 320;
 const TEXT_MAX_LENGTH = 20000;
 /** How much one Ctrl+Shift+> makes a text box's font bigger. */
 const TEXT_SIZE_STEP = 1.15;
+/** The toolbar's pen buttons. */
+const PEN_BUTTON = ".tool.pen";
 const BIGGER_KEYS = [">", "."];
 const SMALLER_KEYS = ["<", ","];
 /** How close to a ruler's edge, in screen pixels, a stroke must start to follow it. */
@@ -166,6 +168,7 @@ const liveCtx = liveCanvas.getContext("2d", { desynchronized: true }) as CanvasR
 const toast = document.getElementById("toast") as HTMLElement;
 const selectionActions = document.getElementById("selection-actions") as HTMLElement;
 const noteColors = document.getElementById("note-colors") as HTMLElement;
+const textColors = document.getElementById("text-colors") as HTMLElement;
 const moveMenu = document.getElementById("move-to-layer") as HTMLSelectElement;
 const textEditor = document.getElementById("text-editor") as HTMLTextAreaElement;
 const noteColorButtons: HTMLButtonElement[] = NOTE_COLORS.map((color, index) => {
@@ -177,6 +180,16 @@ const noteColorButtons: HTMLButtonElement[] = NOTE_COLORS.map((color, index) => 
   button.setAttribute("aria-label", "Note colour " + (index + 1));
   button.addEventListener("click", () => setNoteColor(color));
   noteColors.append(button);
+  return button;
+});
+// One swatch for each pen. Its colour is the pen's, so it is set when the swatches are shown.
+const textColorButtons: HTMLButtonElement[] = DEFAULT_PENS.map((_, index) => {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "swatch";
+  button.setAttribute("aria-label", "Text colour of pen " + (index + 1));
+  button.addEventListener("click", () => setTextColor(pens[index].color));
+  textColors.append(button);
   return button;
 });
 
@@ -265,6 +278,17 @@ function selectedItems(): Located[] {
 function selectedText(): Located | null {
   const items = selectedItems();
   return items.length === 1 && items[0].object.type === "text" ? items[0] : null;
+}
+
+/** Every selected text box, on the layer or on a sticky note. */
+function selectedTexts(): TextObject[] {
+  const texts: TextObject[] = [];
+  for (const { object } of selectedItems()) {
+    if (object.type === "text") {
+      texts.push(object);
+    }
+  }
+  return texts;
 }
 
 /** An object's box in canvas units. Things on a note are measured from the note's corner. */
@@ -390,6 +414,14 @@ function placeSelectionActions(frame: Box | null): void {
   const note = selectedNote();
   noteColors.hidden = note === null;
   for (const button of noteColorButtons) button.classList.toggle("active", button.dataset.color === note?.color);
+  // The pens' colours appear when a text box is selected.
+  const texts = selectedTexts();
+  textColors.hidden = texts.length === 0;
+  textColorButtons.forEach((button, index) => {
+    const color = pens[index].color;
+    button.style.background = color;
+    button.classList.toggle("active", texts.length === 1 && texts[0].color === color);
+  });
 
   const boxWidth = selectionActions.offsetWidth;
   const boxHeight = selectionActions.offsetHeight;
@@ -405,6 +437,14 @@ function placeSelectionActions(frame: Box | null): void {
 const toolbar = new Toolbar(document.getElementById("ui") as HTMLElement, {
   selectPen(index) {
     activePen = index;
+    // While a text box is open, a pen gives it its colour and the typing goes on.
+    if (editing) {
+      editing.draft = { ...editing.draft, color: pens[index].color };
+      placeTextEditor();
+      textEditor.focus();
+      toolSettingsChanged();
+      return;
+    }
     setTool("pen");
   },
   changePen(index, pen) {
@@ -907,8 +947,7 @@ function roomFor(text: TextObject, note: NoteObject | null): number {
 
 /** Change every selected text box, on the layer or on a sticky note, as one undo step. */
 function changeSelectedText(change: (text: TextObject, note: NoteObject | null) => TextObject): void {
-  const hasText = selectedItems().some((item) => item.object.type === "text");
-  if (!hasText || !canChangeLayer()) {
+  if (selectedTexts().length === 0 || !canChangeLayer()) {
     return;
   }
 
@@ -924,6 +963,14 @@ function changeSelectedText(change: (text: TextObject, note: NoteObject | null) 
   );
   record(before);
   redraw();
+}
+
+/** Give the selected text boxes a colour. */
+function setTextColor(color: string): void {
+  if (selectedTexts().every((text) => text.color === color)) {
+    return;
+  }
+  changeSelectedText((text) => ({ ...text, color }));
 }
 
 /** Step the font size of the selected text boxes. A box that hugged its text still does afterwards. */
@@ -1167,11 +1214,11 @@ function commitText(): void {
   }
 
   const old = original.object as TextObject;
-  const { size } = draft;
-  const same = value === old.text && size === old.size;
+  const { size, color } = draft;
+  const same = value === old.text && size === old.size && color === old.color;
   if (same || !locate(old.id)) return;
   const before = snapshot();
-  const next = refit ? fitText({ ...old, size, width: draft.width, text: value }) : { ...old, size, text: value };
+  const next = refit ? fitText({ ...old, size, color, width: draft.width, text: value }) : { ...old, size, color, text: value };
   const change = <T extends BoardObject>(object: T): T[] =>
     object.id !== old.id ? [object] : value.trim() === "" ? [] : [next as T];
   setActiveObjects(
@@ -1184,7 +1231,14 @@ function commitText(): void {
 }
 
 textEditor.addEventListener("input", placeTextEditor);
-textEditor.addEventListener("blur", commitText);
+textEditor.addEventListener("blur", (event) => {
+  // A pen button recolours the open box, so going to one does not close it.
+  const next = event.relatedTarget;
+  if (next instanceof HTMLElement && next.closest(PEN_BUTTON) && !next.querySelector(".highlighter-bar")) {
+    return;
+  }
+  commitText();
+});
 /** Make an edit as if it were typed, so the field's own undo takes it back. */
 function typeEdit(edit: TextEdit): void {
   textEditor.setSelectionRange(edit.from, edit.to);

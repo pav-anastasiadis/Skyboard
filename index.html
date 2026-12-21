@@ -214,8 +214,8 @@
   }
   #selection-actions:not([hidden]) { display: flex; align-items: center; gap: 4px; }
   #selection-actions .text-button { border-color: transparent; }
-  #note-colors:not([hidden]) { display: flex; align-items: center; gap: 8px; padding: 0 8px 0 6px; }
-  #note-colors .swatch { width: 24px; height: 24px; aspect-ratio: auto; }
+  #note-colors:not([hidden]), #text-colors:not([hidden]) { display: flex; align-items: center; gap: 8px; padding: 0 8px 0 6px; }
+  #note-colors .swatch, #text-colors .swatch { width: 24px; height: 24px; aspect-ratio: auto; }
 
   #text-editor {
     position: fixed;
@@ -297,7 +297,7 @@
 <body>
 <canvas id="board"></canvas>
 <canvas id="live" aria-label="Skyboard canvas. Draw with a pen or mouse, pan and zoom with your fingers."></canvas>
-<div id="selection-actions" hidden><div id="note-colors" role="group" aria-label="Note colour" hidden></div><select id="move-to-layer" class="text-button" aria-label="Move to another layer" hidden></select><button id="delete-selection" class="text-button danger" type="button">Delete</button></div>
+<div id="selection-actions" hidden><div id="note-colors" role="group" aria-label="Note colour" hidden></div><div id="text-colors" role="group" aria-label="Text colour" hidden></div><select id="move-to-layer" class="text-button" aria-label="Move to another layer" hidden></select><button id="delete-selection" class="text-button danger" type="button">Delete</button></div>
 <textarea id="text-editor" aria-label="Text box" spellcheck="false" hidden></textarea>
 <div id="info-panel" role="group" aria-label="Info panel" hidden></div>
 <div id="ui"></div>
