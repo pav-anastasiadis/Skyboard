@@ -1084,7 +1084,16 @@ function commitText(): void {
 textEditor.addEventListener("input", placeTextEditor);
 textEditor.addEventListener("blur", commitText);
 textEditor.addEventListener("keydown", (event) => {
-  if (event.key === "Escape") commitText();
+  // Esc drops what was typed. Ctrl+Enter keeps it, as leaving the field does.
+  if (event.key === "Escape") {
+    cancelText();
+    return;
+  }
+
+  if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+    event.preventDefault();
+    commitText();
+  }
 });
 
 function blobToDataUrl(blob: Blob): Promise<string> {
